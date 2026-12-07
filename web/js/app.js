@@ -1,0 +1,1369 @@
+import {
+  icon, $, $$, esc, h, api, toast, showMenu, closeMenu, confirmDialog, promptDialog, debounce, seeded,
+  fmtSize, fmtDur, fmtDate, timeAgo, thumbUrl, fileUrl, KIND_ICON, KIND_NAME, CHAR_SECTIONS, IP_SECTIONS, SECTION_NAME,
+} from './lib.js';
+import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox } from './dialogs.js';
+
+/* ================= 状态 ================= */
+export const S = {
+  me: null,
+  cfg: {},
+  lib: { ips: [], characters: [], categories: [], tags: [], stats: {} },
+  collapsed: new Set(JSON.parse(localStorage.getItem('cv-collapsed') || '[]')),
+  baidu: { enabled: false, bound: false },
+  view: JSON.parse(sessionStorage.getItem('cv-view') || '{"type":"all"}'),
+  q: '',
+  kind: 'all',
+  sort: localStorage.getItem('cv-sort') || 'newest',
+  size: Number(localStorage.getItem('cv-size')) || 230,
+  items: [],
+  total: 0,
+  loading: false,
+  sel: new Set(),
+  anchor: null,
+  audio: null,
+  playingId: null,
+  online: false,
+};
+const loaded = new Set(); // 已加载过的缩略图，避免重绘闪烁
+/** 桌面客户端（Electron）提供的接口；在浏览器里为 undefined */
+const DESK = window.cvDesktop;
+const deskItem = (a) => ({ id: a.id, name: a.name, size: a.size, mime: a.mime });
+async function copySelected(ids = [...S.sel]) {
+  if (!DESK || !ids.length) return;
+  try {
+    const r = await DESK.copy(ids.map(itemById).filter(Boolean).map(deskItem));
+    if (r?.ok) toast(r.as === 'image' ? '图片已复制，可以直接粘贴' : `已复制 ${ids.length} 个文件`);
+  } catch (e) {
+    toast('复制失败：' + e.message, 'err');
+  }
+}
+if (DESK) {
+  DESK.onToast((m) => toast(m, 'err'));
+  document.documentElement.classList.add('desktop');
+}
+const PAGE = 120;
+
+export const charById = (id) => S.lib.characters.find((c) => c.id === id);
+export const catById = (id) => S.lib.categories.find((c) => c.id === id);
+export const ipById = (id) => S.lib.ips.find((c) => c.id === id);
+const itemById = (id) => S.items.find((a) => a.id === id);
+/** 当前是否在“文件夹”视图（角色 / 精灵 / 作品），这些视图一次性加载全部素材 */
+const isFolderView = () => ['character', 'ip'].includes(S.view.type);
+const curChar = () => (S.view.type === 'character' ? charById(S.view.id) : null);
+/** 当前视图对应的上传预设：上传后自动放进这个文件夹 */
+export function viewPreset(section) {
+  const c = curChar();
+  if (c) return { characterIds: [c.id], ipId: null, section: c.kind === 'sprite' ? undefined : section || 'auto', label: c.name + (section ? ` · ${SECTION_NAME[section]}` : '') };
+  if (S.view.type === 'ip') return { characterIds: [], ipId: S.view.id, section: section || 'other', label: (ipById(S.view.id)?.name || '') + ` · ${SECTION_NAME[section || 'other']}` };
+  return null;
+}
+
+const SORTS = { newest: '最新添加', oldest: '最早添加', updated: '最近修改', name: '名称', size: '文件大小', rating: '评分' };
+const KINDS = [['all', '全部', 'grid'], ['image', '图片', 'image'], ['audio', '音频', 'music'], ['video', '视频', 'video'], ['other', '其他', 'file']];
+
+/* ================= 启动 ================= */
+async function boot() {
+  S.cfg = await api('/config').catch(() => ({}));
+  try {
+    S.me = await api('/me');
+  } catch {
+    return renderAuth();
+  }
+  renderShell();
+  await Promise.all([loadLibrary(), loadBaidu()]);
+  await loadItems();
+  connectEvents();
+  handleCallbackParams();
+}
+
+window.addEventListener('cv:unauthorized', () => {
+  if (S.me) {
+    S.me = null;
+    renderAuth();
+  }
+});
+
+function handleCallbackParams() {
+  const p = new URLSearchParams(location.search);
+  if (!p.has('baidu')) return;
+  if (p.get('baidu') === 'ok') toast('百度网盘绑定成功');
+  else toast(p.get('msg') || '百度网盘绑定失败', 'err', 5000);
+  history.replaceState(null, '', '/');
+  loadBaidu().then(() => settingsModal('baidu'));
+}
+
+/* ================= 登录 ================= */
+function renderAuth(mode = 'login') {
+  const reg = mode === 'register';
+  const root = $('#root');
+  root.innerHTML = `<div class="auth"><form class="auth-card" autocomplete="on">
+    <div class="logo"><svg viewBox="0 0 24 24">${'<path d="M6 18.2 12 5.7l6 12.5M8.6 13.2h6.8"/>'}</svg></div>
+    <h1>${reg ? '创建账号' : '欢迎回来'}</h1>
+    <p class="sub">${reg ? '注册后即可在任意设备同步你的角色素材库' : '登录 CharaVault，管理你的角色素材'}</p>
+    <div class="field"><label>用户名</label><input class="input" name="username" autocomplete="username" required></div>
+    <div class="field"><label>密码</label><input class="input" name="password" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" required></div>
+    ${reg ? '<div class="field"><label>确认密码</label><input class="input" name="password2" type="password" autocomplete="new-password" required></div>' : ''}
+    <div class="form-error"></div>
+    <button class="btn primary block" style="height:42px">${reg ? '注册并进入' : '登录'}</button>
+    ${S.cfg.allowRegister ? `<div class="switch">${reg ? '已有账号？<a data-sw>去登录</a>' : '还没有账号？<a data-sw>立即注册</a>'}</div>` : ''}
+  </form></div>`;
+  const f = $('form', root);
+  $('[data-sw]', root)?.addEventListener('click', () => renderAuth(reg ? 'login' : 'register'));
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(f));
+    const err = $('.form-error', f);
+    if (reg && d.password !== d.password2) return (err.textContent = '两次输入的密码不一致');
+    const btn = $('button.primary', f);
+    btn.disabled = true;
+    try {
+      await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: { username: d.username.trim(), password: d.password } });
+      location.reload();
+    } catch (ex) {
+      err.textContent = ex.message;
+      btn.disabled = false;
+    }
+  };
+  setTimeout(() => $('input', f).focus(), 50);
+}
+
+/* ================= 框架 ================= */
+function renderShell() {
+  $('#root').innerHTML = `<div class="app">
+    <aside class="sidebar" id="side"></aside>
+    <main class="main">
+      <header class="topbar" id="top"></header>
+      <div class="content" id="content">
+        <div id="hero"></div>
+        <div class="toolbar2" id="toolbar"></div>
+        <div class="content-inner"><div id="grid"></div><div class="load-more" id="more"></div></div>
+      </div>
+      <div id="player"></div>
+      <div id="batch"></div>
+    </main>
+    <aside class="inspector closed" id="insp"></aside>
+  </div>`;
+  bindGlobal();
+  renderSide();
+  renderTop();
+  renderToolbar();
+}
+
+/* ================= 数据加载 ================= */
+export async function loadLibrary() {
+  S.lib = await api('/library');
+  // 当前查看的角色 / 分类被删除时回到全部
+  if (
+    (S.view.type === 'character' && !charById(S.view.id)) ||
+    (S.view.type === 'category' && !catById(S.view.id)) ||
+    (S.view.type === 'ip' && !ipById(S.view.id))
+  ) setView({ type: 'all' });
+  renderSide();
+  renderHero();
+  renderTop();
+}
+
+export async function loadBaidu() {
+  S.baidu = await api('/baidu/status').catch(() => ({ enabled: false }));
+  renderSide();
+}
+
+function viewQuery() {
+  const v = S.view;
+  const q = { sort: S.sort, kind: S.kind, q: S.q };
+  if (v.type === 'favorite') q.favorite = 1;
+  if (v.type === 'uncategorized') q.category = 'none';
+  if (v.type === 'nochar') q.character = 'none';
+  if (v.type === 'trash') q.trash = 1;
+  if (v.type === 'character') q.character = v.id;
+  if (v.type === 'ip') q.ip = v.id;
+  if (v.type === 'category') q.category = v.id;
+  if (v.type === 'tag') q.tag = v.id;
+  if (v.type === 'storage') q.storage = v.id;
+  for (const k in q) if (q[k] === '' || q[k] === undefined || q[k] === 'all') delete q[k];
+  return q;
+}
+
+let reqSeq = 0;
+export async function loadItems({ append = false, keepSel = false } = {}) {
+  const seq = ++reqSeq;
+  S.loading = true;
+  if (append && isFolderView()) return (S.loading = false);
+  const limit = isFolderView() ? 1000 : append ? PAGE : Math.max(PAGE, keepSel ? S.items.length : 0);
+  const params = new URLSearchParams({ ...viewQuery(), offset: append ? S.items.length : 0, limit });
+  try {
+    const r = await api('/assets?' + params);
+    if (seq !== reqSeq) return;
+    S.items = append ? S.items.concat(r.items) : r.items;
+    S.total = r.total;
+    if (!keepSel && !append) S.sel.clear();
+    else for (const id of [...S.sel]) if (!itemById(id)) S.sel.delete(id);
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.loading = false;
+  }
+  renderGrid();
+  renderTop();
+  renderInspector();
+  renderBatch();
+}
+
+export const refresh = debounce(async () => {
+  await loadLibrary();
+  await loadItems({ keepSel: true });
+}, 350);
+
+function connectEvents() {
+  const es = new EventSource('/api/events');
+  es.onopen = () => setOnline(true);
+  es.onerror = () => setOnline(false);
+  es.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'baidu') loadBaidu();
+    else refresh();
+  };
+}
+function setOnline(v) {
+  S.online = v;
+  $('.sync-dot')?.classList.toggle('on', v);
+}
+
+export function setView(v, load = true) {
+  S.view = v;
+  S.sel.clear();
+  sessionStorage.setItem('cv-view', JSON.stringify(v));
+  $('.app')?.classList.remove('nav-open');
+  renderSide();
+  renderHero();
+  renderTop();
+  renderInspector();
+  renderBatch();
+  if (load) {
+    $('#content') && ($('#content').scrollTop = 0);
+    loadItems();
+  }
+}
+
+/* ================= 侧边栏 ================= */
+function avatarHtml(c, size) {
+  const st = c.coverAssetId ? `background-image:url(/api/assets/${c.coverAssetId}/thumb)` : `background:${c.color}`;
+  return `<span class="avatar" style="${st};--c:${c.color}${size ? `;width:${size}px;height:${size}px` : ''}">${c.coverAssetId ? '' : esc(c.name.slice(0, 1))}</span>`;
+}
+
+function navItem({ type, id, label, ico, count, drop, more, avatar, cls = '', caret }) {
+  const on = S.view.type === type && String(S.view.id ?? '') === String(id ?? '');
+  return `<button class="nav-item ${cls} ${on ? 'on' : ''}" data-view="${type}" data-id="${esc(id ?? '')}" ${drop ? `data-drop="${drop}"` : ''}>
+    ${caret !== undefined ? `<span class="caret ${caret ? '' : 'shut'}" data-caret="${esc(id)}">${icon('down', 'sm')}</span>` : ''}
+    ${avatar || icon(ico)}<span class="label">${esc(label)}</span>
+    ${count !== undefined ? `<span class="count">${count}</span>` : ''}
+    ${more ? `<span class="more" data-more="${more}">${icon('more', 'sm')}</span>` : ''}</button>`;
+}
+
+function charNav(c, cls) {
+  return navItem({
+    type: 'character', id: c.id, label: c.name, count: c.count, drop: `character:${c.id}`, more: `char:${c.id}`, cls,
+    avatar: c.kind === 'sprite' ? `<span class="avatar sprite" style="background:${c.coverAssetId ? `url(/api/assets/${c.coverAssetId}/thumb) center/cover` : c.color};--c:${c.color}">${c.coverAssetId ? '' : icon('paw', 'sm')}</span>` : avatarHtml(c),
+  });
+}
+
+/** 侧边栏：作品 IP 及其下的角色、精灵 */
+function ipTree(ip) {
+  const open = !S.collapsed.has(ip.id);
+  const members = S.lib.characters.filter((c) => c.ipId === ip.id);
+  const chars = members.filter((c) => c.kind !== 'sprite');
+  const sprites = members.filter((c) => c.kind === 'sprite');
+  const total = members.reduce((s, c) => s + c.count, 0) + ip.ownCount;
+  const ipIcon = ip.coverAssetId
+    ? `<span class="avatar square" style="background-image:url(/api/assets/${ip.coverAssetId}/thumb);--c:${ip.color}"></span>`
+    : `<span class="avatar square" style="background:${ip.color}">${icon('layers', 'sm')}</span>`;
+  return `${navItem({ type: 'ip', id: ip.id, label: ip.name, count: total, drop: `ip:${ip.id}`, more: `ip:${ip.id}`, avatar: ipIcon, caret: open, cls: 'ip-item' })}
+    ${open ? `<div class="tree">${chars.map((c) => charNav(c, 'child')).join('')}
+      ${sprites.length ? `<div class="side-sub-h child">精灵</div>${sprites.map((c) => charNav(c, 'child')).join('')}` : ''}
+      ${members.length ? '' : `<button class="nav-item child" data-act="new-char-in" data-ip="${ip.id}">${icon('plus', 'sm')}<span class="label muted">添加角色</span></button>`}</div>` : ''}`;
+}
+
+function renderSide() {
+  const el = $('#side');
+  if (!el) return;
+  const { characters, categories, tags, stats } = S.lib;
+  const st = stats || {};
+  const b = S.baidu;
+  el.innerHTML = `
+    <div class="brand"><div class="logo"><svg viewBox="0 0 24 24"><path d="M6 18.2 12 5.7l6 12.5M8.6 13.2h6.8"/></svg></div>
+      <div><b>CharaVault</b><small>角色素材库</small></div></div>
+    <div class="side-scroll">
+      <div class="side-sec" style="margin-top:4px">
+        ${navItem({ type: 'all', label: '全部素材', ico: 'grid', count: st.total ?? 0 })}
+        ${navItem({ type: 'favorite', label: '收藏', ico: 'heart', count: st.favorites ?? 0, drop: 'favorite' })}
+        ${navItem({ type: 'nochar', label: '未关联角色', ico: 'users', count: st.noCharacter ?? 0 })}
+        ${navItem({ type: 'uncategorized', label: '未分类', ico: 'inbox', count: st.uncategorized ?? 0 })}
+        ${navItem({ type: 'trash', label: '回收站', ico: 'trash', count: st.trash ?? 0, drop: 'trash' })}
+      </div>
+      <div class="side-sec">
+        <div class="side-sec-h"><span>作品 IP · ${S.lib.ips.length}</span><button class="icon-btn" data-act="new-menu" title="新建">${icon('plus', 'sm')}</button></div>
+        ${S.lib.ips.map((ip) => ipTree(ip)).join('')}
+        ${S.lib.ips.length ? '' : `<button class="nav-item" data-act="new-ip">${icon('plus')}<span class="label muted">创建第一个作品 IP</span></button>`}
+        ${(() => {
+          const loose = characters.filter((c) => !c.ipId);
+          return loose.length ? `<div class="side-sub-h">未归属作品</div>${loose.map((c) => charNav(c, '')).join('')}` : '';
+        })()}
+      </div>
+      <div class="side-sec">
+        <div class="side-sec-h"><span>分类</span><button class="icon-btn" data-act="new-cat" title="新建分类">${icon('plus', 'sm')}</button></div>
+        ${categories.map((c) => navItem({ type: 'category', id: c.id, label: c.name, ico: c.icon, count: c.count, drop: `category:${c.id}`, more: `cat:${c.id}` })).join('')}
+      </div>
+      <div class="side-sec">
+        <div class="side-sec-h"><span>存储位置</span></div>
+        ${navItem({ type: 'storage', id: 'local', label: '服务器', ico: 'server', count: st.local ?? 0 })}
+        ${navItem({ type: 'storage', id: 'baidu', label: '百度网盘', ico: 'cloud', count: st.baidu ?? 0 })}
+      </div>
+      ${tags.length ? `<div class="side-sec"><div class="side-sec-h"><span>标签</span></div><div class="tag-cloud">
+        ${tags.slice(0, 40).map((t) => `<button class="${S.view.type === 'tag' && S.view.id === t.name ? 'on' : ''}" data-tag="${esc(t.name)}">#${esc(t.name)}</button>`).join('')}</div></div>` : ''}
+    </div>
+    <div class="side-foot">
+      <div class="storage-mini">
+        <div class="row"><span>${icon('server', 'sm')}服务器</span><span>${fmtSize(st.localBytes)}</span></div>
+        <div class="row"><span>${icon('cloud', 'sm')}百度网盘</span><span>${
+          !b.enabled ? (b.isAdmin ? '<a style="color:var(--accent);cursor:pointer" data-act="bind">去配置</a>' : '<span class="muted">未启用</span>') : b.bound ? (b.total ? `${fmtSize(b.used)} / ${fmtSize(b.total)}` : '已绑定') : '<a style="color:var(--accent);cursor:pointer" data-act="bind">去绑定</a>'
+        }</span></div>
+        ${b.bound && b.total ? `<div class="bar"><i style="width:${Math.min(100, (b.used / b.total) * 100).toFixed(1)}%"></i></div>` : ''}
+      </div>
+      <div class="user-row">
+        <span class="avatar">${esc(S.me.username.slice(0, 1).toUpperCase())}</span>
+        <b>${esc(S.me.username)}</b><span class="sync-dot ${S.online ? 'on' : ''}" title="多端实时同步"></span>
+        <button class="icon-btn" data-act="theme" title="切换主题">${icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button>
+        <button class="icon-btn" data-act="settings" title="设置">${icon('settings')}</button>
+      </div>
+    </div>`;
+}
+
+/* ================= 顶栏 / 工具栏 ================= */
+function viewTitle() {
+  const v = S.view;
+  const map = { all: '全部素材', favorite: '收藏', nochar: '未关联角色', uncategorized: '未分类', trash: '回收站' };
+  if (map[v.type]) return map[v.type];
+  if (v.type === 'character') return charById(v.id)?.name || '角色';
+  if (v.type === 'ip') return ipById(v.id)?.name || '作品';
+  if (v.type === 'category') return catById(v.id)?.name || '分类';
+  if (v.type === 'tag') return '#' + v.id;
+  if (v.type === 'storage') return v.id === 'baidu' ? '百度网盘' : '服务器';
+  return '';
+}
+
+function renderTop() {
+  const el = $('#top');
+  if (!el) return;
+  if (!el.firstChild) {
+    el.innerHTML = `<button class="icon-btn menu-btn" data-act="nav">${icon('menu')}</button>
+      <div class="title"><span data-title></span><span class="n" data-n></span></div>
+      <div class="spacer"></div>
+      <label class="search">${icon('search', 'sm')}<input class="input" placeholder="搜索名称、标签、角色、备注…" data-search><span class="kbd">/</span></label>
+      <button class="btn primary" data-act="upload">${icon('upload')}<span class="hide-m">上传</span></button>`;
+    const inp = $('[data-search]', el);
+    inp.oninput = debounce(() => {
+      S.q = inp.value.trim();
+      loadItems();
+    }, 280);
+  }
+  $('[data-title]', el).textContent = viewTitle();
+  $('[data-n]', el).textContent = S.total ? `${S.total} 项` : '';
+}
+
+function renderToolbar() {
+  const el = $('#toolbar');
+  el.innerHTML = `<div class="seg" data-kinds>${KINDS.map(([k, n, ic]) => `<button data-kind="${k}" class="${S.kind === k ? 'on' : ''}">${icon(ic, 'sm')}<span class="hide-m">${n}</span></button>`).join('')}</div>
+    <div class="spacer"></div>
+    <button class="btn ghost sm" data-act="sort">${icon('sort', 'sm')}${SORTS[S.sort]}</button>
+    <input type="range" class="size-range" min="140" max="420" step="10" value="${S.size}" title="缩略图大小" data-size>`;
+  $('[data-size]', el).oninput = (e) => {
+    S.size = Number(e.target.value);
+    localStorage.setItem('cv-size', S.size);
+    renderGrid();
+  };
+}
+
+/* ================= 角色主页 ================= */
+function renderHero() {
+  const el = $('#hero');
+  if (!el) return;
+  if (S.view.type === 'ip') return renderIpHero(el);
+  if (S.view.type !== 'character') return (el.innerHTML = '');
+  const c = charById(S.view.id);
+  if (!c) return (el.innerHTML = '');
+  const sprite = c.kind === 'sprite';
+  const ip = ipById(c.ipId);
+  const cover = c.coverAssetId ? `/api/assets/${c.coverAssetId}/thumb` : '';
+  el.innerHTML = `<section class="hero">
+    <div class="hero-bg" style="${cover ? `background-image:url(${cover})` : `background:${c.color}`}"></div>
+    <div class="hero-body">
+      <div class="hero-cover" data-act="edit-char" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`}" title="编辑">${cover ? '' : sprite ? icon('paw', 'lg') : esc(c.name.slice(0, 1))}</div>
+      <div class="hero-info">
+        ${ip ? `<button class="crumb" data-view="ip" data-id="${ip.id}">${icon('layers', 'sm')}${esc(ip.name)}${icon('right', 'sm')}</button>` : ''}
+        <h2><span class="swatch" style="background:${c.color}"></span>${esc(c.name)}${sprite ? `<span class="chip kind-chip">${icon('paw', 'sm')}精灵</span>` : ''}</h2>
+        <div class="hero-desc ${c.description ? '' : 'ph'}">${c.description ? esc(c.description) : sprite ? '点击「编辑」写一下这只精灵的设定…' : '还没有写人设设定，点击「编辑」补充角色的性格、外貌、背景故事…'}</div>
+        <div class="hero-stats"><span class="chip">${icon('grid', 'sm')}${c.count} 个素材</span><span class="chip">${icon('clock', 'sm')}更新于 ${timeAgo(c.updatedAt)}</span></div>
+      </div>
+      <div class="hero-actions">
+        <button class="btn sm" data-act="upload">${icon('upload', 'sm')}上传</button>
+        <button class="icon-btn" data-act="edit-char" title="编辑">${icon('edit')}</button>
+      </div>
+    </div></section>`;
+}
+
+function renderIpHero(el) {
+  const ip = ipById(S.view.id);
+  if (!ip) return (el.innerHTML = '');
+  const members = S.lib.characters.filter((c) => c.ipId === ip.id);
+  const nChar = members.filter((c) => c.kind !== 'sprite').length;
+  const nSprite = members.length - nChar;
+  const cover = ip.coverAssetId ? `/api/assets/${ip.coverAssetId}/thumb` : '';
+  el.innerHTML = `<section class="hero">
+    <div class="hero-bg" style="${cover ? `background-image:url(${cover})` : `background:${ip.color}`}"></div>
+    <div class="hero-body">
+      <div class="hero-cover wide" data-act="edit-ip" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${ip.color}, #1a1a22)`}" title="编辑作品">${cover ? '' : icon('layers', 'lg')}</div>
+      <div class="hero-info">
+        <div class="crumb static">${icon('layers', 'sm')}作品 IP</div>
+        <h2><span class="swatch" style="background:${ip.color}"></span>${esc(ip.name)}</h2>
+        <div class="hero-desc ${ip.description ? '' : 'ph'}">${ip.description ? esc(ip.description) : '点击「编辑」写一下这个作品的世界观、简介…'}</div>
+        <div class="hero-stats"><span class="chip">${icon('users', 'sm')}${nChar} 个角色</span><span class="chip">${icon('paw', 'sm')}${nSprite} 只精灵</span><span class="chip">${icon('mountain', 'sm')}${ip.ownCount} 个公共素材</span></div>
+      </div>
+      <div class="hero-actions">
+        <button class="btn sm" data-act="new-char-in" data-ip="${ip.id}">${icon('plus', 'sm')}角色</button>
+        <button class="btn sm" data-act="new-sprite-in" data-ip="${ip.id}">${icon('plus', 'sm')}精灵</button>
+        <button class="icon-btn" data-act="edit-ip" title="编辑">${icon('edit')}</button>
+      </div>
+    </div></section>`;
+}
+
+/* ================= 网格 ================= */
+function cardHeightRatio(a) {
+  if ((a.kind === 'image' || a.kind === 'video') && a.hasThumb) return a.width && a.height ? Math.min(2.2, Math.max(0.45, a.height / a.width)) : 1;
+  if (a.kind === 'audio') return 1 / 1.6;
+  return 1 / 1.3;
+}
+
+function audioTile(a, big) {
+  const c = charById(a.characterIds[0])?.color || '#8b6cff';
+  const bars = seeded(a.id, big ? 48 : 32).map((v) => `<i style="height:${20 + v * 80}%;animation-delay:${(v * -1).toFixed(2)}s"></i>`).join('');
+  const playing = S.playingId === a.id && S.audio && !S.audio.paused;
+  return `<div class="audio-tile ${playing ? 'playing' : ''}" style="--c:${c}" data-audio="${a.id}">
+    <div class="wave">${bars}</div>
+    <div class="row"><button class="play-btn" data-play="${a.id}">${icon(playing ? 'pause' : 'play')}</button>
+      <span style="font-size:12px;opacity:.85">${esc((a.ext || '').toUpperCase())}</span><span class="dur">${fmtDur(a.duration)}</span></div></div>`;
+}
+
+function cardHtml(a) {
+  let media;
+  if ((a.kind === 'image' || a.kind === 'video') && a.hasThumb) {
+    const u = thumbUrl(a);
+    media = `<div class="media" style="aspect-ratio:${1 / cardHeightRatio(a)};${a.color ? `background:${a.color}` : ''}"><img src="${u}" loading="lazy" decoding="async" class="${loaded.has(u) ? 'loaded' : ''}" alt=""></div>`;
+  } else if (a.kind === 'audio') media = `<div class="media">${audioTile(a)}</div>`;
+  else media = `<div class="media"><div class="file-tile"><div style="text-align:center">${icon(KIND_ICON[a.kind], 'lg')}<div class="ext">${esc(a.ext || '?')}</div></div></div></div>`;
+  const chars = a.characterIds.map(charById).filter(Boolean);
+  const badges = [];
+  if (a.storage === 'baidu') badges.push(`<span class="badge baidu">${icon('cloud')}网盘</span>`);
+  if (a.kind === 'video') badges.push(`<span class="badge">${icon('video')}${fmtDur(a.duration)}</span>`);
+  if (a.status === 'uploading') badges.push(`<span class="badge">${icon('loader', 'spin')}同步中</span>`);
+  return `<div class="card ${S.sel.has(a.id) ? 'sel' : ''}" data-id="${a.id}" draggable="true">
+    ${media}
+    <div class="badges">${badges.join('')}</div>
+    <span class="check">${icon('check', 'sm')}</span>
+    ${S.view.type === 'trash' ? '' : `<button class="fav ${a.favorite ? 'on' : ''}" data-fav="${a.id}" title="收藏">${icon('heart', 'sm')}</button>`}
+    <div class="meta"><div class="name" title="${esc(a.name)}">${esc(a.name)}</div>
+      <div class="sub"><span>${a.kind === 'image' && a.width ? `${a.width}×${a.height}` : KIND_NAME[a.kind]}</span><span>·</span><span>${fmtSize(a.size)}</span>
+      <span class="dots">${chars.slice(0, 4).map((c) => `<i style="background:${c.color}" title="${esc(c.name)}"></i>`).join('')}</span></div></div>
+  </div>`;
+}
+
+function emptyHtml() {
+  const v = S.view.type;
+  if (S.q) return `<div class="empty"><div class="ic">${icon('search')}</div><h3>没有找到「${esc(S.q)}」</h3><p>试试其他关键词，或清除筛选条件</p></div>`;
+  if (v === 'trash') return `<div class="empty"><div class="ic">${icon('trash')}</div><h3>回收站是空的</h3><p>删除的素材会在这里保留，可以随时恢复</p></div>`;
+  const tip = v === 'character' ? '上传这个角色的人设图、立绘、语音，或者把已有素材拖到左侧角色上' : '拖拽文件到窗口任意位置，或直接粘贴图片，即可上传';
+  return `<div class="empty"><div class="ic">${icon('sparkle')}</div><h3>这里还没有素材</h3><p>${tip}</p>
+    <button class="btn primary" data-act="upload">${icon('upload')}上传素材</button>
+    ${S.baidu.bound ? `<button class="btn" data-act="import" style="margin-left:8px">${icon('cloud')}从百度网盘导入</button>` : ''}</div>`;
+}
+
+let lastCols = 0;
+const colsFor = (width, gap) => Math.max(width < 640 ? 2 : 1, Math.floor((width + gap) / (S.size + gap)));
+/** 瀑布流：按估算高度把卡片分配到最短的列 */
+function masonryHtml(items, width) {
+  const gap = S.size < 180 ? 10 : 14;
+  const cols = colsFor(width, gap);
+  lastCols = cols;
+  const heights = Array(cols).fill(0);
+  const buckets = Array.from({ length: cols }, () => []);
+  const metaH = S.size < 180 ? 0 : 52 / (width / cols);
+  for (const a of items) {
+    let i = 0;
+    for (let k = 1; k < cols; k++) if (heights[k] < heights[i] - 0.01) i = k;
+    buckets[i].push(cardHtml(a));
+    heights[i] += cardHeightRatio(a) + metaH;
+  }
+  return `<div class="masonry ${S.size < 180 ? 'compact' : ''}" style="--gap:${gap}px">${buckets.map((b) => `<div class="col">${b.join('')}</div>`).join('')}</div>`;
+}
+
+/** 一个分区：标题 + 网格（空分区显示投放区） */
+function sectionHtml(key, name, ic, items, width, hint) {
+  return `<section class="folder-sec" data-sec="${key}">
+    <div class="sec-h" data-drop-sec="${key}"><span class="sec-ic">${icon(ic, 'sm')}</span><b>${esc(name)}</b><span class="n">${items.length || ''}</span>
+      <span class="spacer"></span><button class="btn ghost sm" data-upsec="${key}">${icon('upload', 'sm')}上传</button></div>
+    ${items.length ? masonryHtml(items, width) : `<div class="sec-empty" data-upsec="${key}">${icon('upload', 'sm')}<span>${esc(hint || `拖入文件，或点击上传${name}`)}</span></div>`}
+  </section>`;
+}
+
+/** 作品 IP 页里的角色 / 精灵卡片 */
+function memberCard(c) {
+  const cover = c.coverAssetId ? `background-image:url(/api/assets/${c.coverAssetId}/thumb)` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`;
+  return `<button class="member" data-view="character" data-id="${c.id}" data-drop="character:${c.id}">
+    <div class="m-cover" style="${cover}">${c.coverAssetId ? '' : c.kind === 'sprite' ? icon('paw', 'lg') : `<b>${esc(c.name.slice(0, 1))}</b>`}</div>
+    <div class="m-info"><b>${esc(c.name)}</b><span>${c.count} 个素材</span></div></button>`;
+}
+
+export function renderGrid() {
+  const el = $('#grid');
+  if (!el) return;
+  const width = el.clientWidth || 800;
+  el.className = '';
+  $('#more').textContent = '';
+  const c = curChar();
+
+  // 角色文件夹：固定分区
+  if (c && c.kind !== 'sprite' && !S.q) {
+    const by = (k) => S.items.filter((a) => (CHAR_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k);
+    el.innerHTML = CHAR_SECTIONS.map(([k, n, ic]) => sectionHtml(k, n, ic, by(k), width)).join('');
+    return;
+  }
+  // 精灵：直接放图
+  if (c && c.kind === 'sprite' && !S.q) {
+    el.innerHTML = sectionHtml('', '全部图片', 'paw', S.items, width, '把这只精灵的图片直接拖进来即可');
+    return;
+  }
+  // 作品 IP：角色、精灵、公共素材
+  if (S.view.type === 'ip' && !S.q) {
+    const members = S.lib.characters.filter((x) => x.ipId === S.view.id);
+    const chars = members.filter((x) => x.kind !== 'sprite');
+    const sprites = members.filter((x) => x.kind === 'sprite');
+    const by = (k) => S.items.filter((a) => (IP_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k);
+    el.innerHTML = `
+      <section class="folder-sec"><div class="sec-h"><span class="sec-ic">${icon('users', 'sm')}</span><b>角色</b><span class="n">${chars.length || ''}</span></div>
+        <div class="member-grid">${chars.map(memberCard).join('')}<button class="member add" data-act="new-char-in" data-ip="${S.view.id}"><div class="m-cover">${icon('plus', 'lg')}</div><div class="m-info"><b>新建角色</b><span>四视图、表情差分、语音…</span></div></button></div></section>
+      <section class="folder-sec"><div class="sec-h"><span class="sec-ic">${icon('paw', 'sm')}</span><b>精灵</b><span class="n">${sprites.length || ''}</span></div>
+        <div class="member-grid">${sprites.map(memberCard).join('')}<button class="member add" data-act="new-sprite-in" data-ip="${S.view.id}"><div class="m-cover">${icon('plus', 'lg')}</div><div class="m-info"><b>新建精灵</b><span>直接放图，无需分区</span></div></button></div></section>
+      ${IP_SECTIONS.map(([k, n, ic]) => sectionHtml(k, n, ic, by(k), width)).join('')}`;
+    return;
+  }
+
+  if (!S.items.length) {
+    el.innerHTML = S.loading ? '' : emptyHtml();
+    return;
+  }
+  el.innerHTML = masonryHtml(S.items, width);
+  $('#more').textContent = S.items.length < S.total ? '加载更多…' : S.total > 30 ? `已显示全部 ${S.total} 项` : '';
+}
+
+function updateCards() {
+  for (const card of $$('#grid .card')) card.classList.toggle('sel', S.sel.has(Number(card.dataset.id)));
+}
+
+/* ================= 选择 ================= */
+function select(id, e) {
+  if (e && (e.ctrlKey || e.metaKey)) {
+    S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id);
+    S.anchor = id;
+  } else if (e && e.shiftKey && S.anchor != null) {
+    const ids = S.items.map((a) => a.id);
+    const [x, y] = [ids.indexOf(S.anchor), ids.indexOf(id)].sort((p, q) => p - q);
+    S.sel = new Set(ids.slice(x, y + 1));
+  } else {
+    S.sel = new Set([id]);
+    S.anchor = id;
+  }
+  updateCards();
+  renderInspector();
+  renderBatch();
+}
+export function clearSel() {
+  S.sel.clear();
+  updateCards();
+  renderInspector();
+  renderBatch();
+}
+
+/* ================= 打开 / 播放 ================= */
+function openAsset(a) {
+  if (a.kind === 'image') {
+    const imgs = S.items.filter((x) => x.kind === 'image');
+    lightbox(imgs, imgs.indexOf(a));
+  } else if (a.kind === 'audio') togglePlay(a.id);
+  else if (a.kind === 'video') lightbox([a], 0);
+  else window.open(fileUrl(a, true));
+}
+
+export function togglePlay(id) {
+  const a = itemById(id);
+  if (S.playingId === id && S.audio) {
+    S.audio.paused ? S.audio.play() : S.audio.pause();
+  } else {
+    S.audio?.pause();
+    S.audio = new Audio(fileUrl(a));
+    S.playingId = id;
+    S.audio._asset = a;
+    S.audio.ontimeupdate = updatePlayerTime;
+    S.audio.onplay = S.audio.onpause = S.audio.onended = syncPlayState;
+    S.audio.onerror = () => toast('音频加载失败', 'err');
+    S.audio.play().catch(() => {});
+  }
+  renderPlayer();
+}
+
+function syncPlayState() {
+  const playing = S.audio && !S.audio.paused;
+  for (const t of $$('[data-audio]')) {
+    const on = Number(t.dataset.audio) === S.playingId && playing;
+    t.classList.toggle('playing', on);
+    const b = $('.play-btn', t);
+    if (b) b.innerHTML = icon(on ? 'pause' : 'play');
+  }
+  const pb = $('#player .play-btn');
+  if (pb) pb.innerHTML = icon(playing ? 'pause' : 'play');
+}
+
+function renderPlayer() {
+  const el = $('#player');
+  if (!S.audio || S.sel.size > 1) return (el.innerHTML = '');
+  const a = S.audio._asset;
+  el.innerHTML = `<div class="player">
+    <button class="play-btn" data-pp>${icon(S.audio.paused ? 'play' : 'pause')}</button>
+    <div class="pmid"><div class="pname">${esc(a.name)}</div><input type="range" min="0" max="1000" value="0" data-seek></div>
+    <span class="ptime" data-ptime>0:00</span>
+    <button class="icon-btn" data-pclose>${icon('x')}</button></div>`;
+  $('[data-pp]', el).onclick = () => togglePlay(a.id);
+  $('[data-seek]', el).oninput = (e) => S.audio.duration && (S.audio.currentTime = (e.target.value / 1000) * S.audio.duration);
+  $('[data-pclose]', el).onclick = () => {
+    S.audio.pause();
+    S.audio = null;
+    S.playingId = null;
+    syncPlayState();
+    renderPlayer();
+  };
+  syncPlayState();
+}
+function updatePlayerTime() {
+  const a = S.audio;
+  if (!a) return;
+  const seek = $('[data-seek]');
+  if (seek && a.duration && document.activeElement !== seek) seek.value = (a.currentTime / a.duration) * 1000;
+  const t = $('[data-ptime]');
+  if (t) t.textContent = `${fmtDur(a.currentTime)} / ${fmtDur(a.duration)}`;
+}
+
+/* ================= 修改 ================= */
+export async function patchAsset(id, body) {
+  try {
+    const a = await api(`/assets/${id}`, { method: 'PATCH', body });
+    const i = S.items.findIndex((x) => x.id === id);
+    if (i >= 0) S.items[i] = a;
+    renderGrid();
+    return a;
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+export async function batch(action, value, ids = [...S.sel]) {
+  if (!ids.length) return;
+  try {
+    const r = await api('/assets/batch', { method: 'POST', body: { ids, action, value } });
+    if (r.errors?.length) toast(`${r.errors.length} 项失败：${r.errors[0].error}`, 'err', 5000);
+    return r;
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    await loadLibrary();
+    await loadItems({ keepSel: !['trash', 'restore', 'purge'].includes(action) });
+  }
+}
+
+async function trashSelected(ids = [...S.sel]) {
+  if (!ids.length) return;
+  if (S.view.type === 'trash') {
+    if (!(await confirmDialog('永久删除', `将永久删除 ${ids.length} 个素材，服务器 / 网盘中的文件也会被删除，无法恢复。`, { ok: '永久删除', danger: true }))) return;
+    await batch('purge', null, ids);
+    toast('已永久删除');
+  } else {
+    await batch('trash', null, ids);
+    toast(`已移到回收站（${ids.length} 项）`);
+  }
+}
+
+async function moveStorage(ids, to) {
+  if (to === 'baidu' && !S.baidu.bound) return toast('请先在设置中绑定百度网盘', 'err');
+  toast(to === 'baidu' ? '正在转存到百度网盘…' : '正在转存到服务器…', 'info', 2000);
+  const r = await batch('move', to, ids);
+  if (r && !r.errors?.length) toast('转存完成');
+}
+
+/* ================= 详情面板 ================= */
+function charMenu(anchor, a, onPick) {
+  const items = S.lib.characters.map((c) => ({ label: c.name, html: avatarHtml(c), checked: a?.characterIds.includes(c.id), onClick: () => onPick(c) }));
+  if (items.length) items.push('-');
+  items.push({ label: '新建角色…', icon: 'plus', onClick: () => characterModal() });
+  showMenu(anchor, items);
+}
+function catMenu(anchor, current, onPick) {
+  showMenu(anchor, [
+    { label: '不分类', icon: 'inbox', checked: current == null, onClick: () => onPick(null) },
+    '-',
+    ...S.lib.categories.map((c) => ({ label: c.name, icon: c.icon, checked: current === c.id, onClick: () => onPick(c.id) })),
+  ]);
+}
+
+/** 素材可选的分区：属于普通角色 → 角色分区；只属于作品 → 作品分区；精灵没有分区 */
+function secOpts(a) {
+  const chars = a.characterIds.map(charById).filter(Boolean);
+  if (chars.some((c) => c.kind !== 'sprite')) return CHAR_SECTIONS;
+  if (!chars.length && a.ipId) return IP_SECTIONS;
+  return null;
+}
+
+export function renderInspector() {
+  const el = $('#insp');
+  if (!el) return;
+  const typing = el.contains(document.activeElement) && document.activeElement.matches('input, textarea');
+  if (typing && Number(el.dataset.for) === [...S.sel][0] && S.sel.size === 1) return;
+  if (typing && !S.sel.size && !el.dataset.for) return; // 正在编辑文件夹信息
+  if (!S.sel.size) {
+    el.dataset.for = '';
+    el.classList.remove('multi');
+    // 像 Eagle 一样：没选中文件时，宽屏下右侧显示当前文件夹信息
+    if (isFolderView() && innerWidth >= 1180) return renderFolderInfo(el);
+    el.classList.add('closed');
+    return;
+  }
+  el.classList.remove('closed');
+  el.classList.toggle('multi', S.sel.size > 1);
+  if (S.sel.size > 1) return renderMulti(el);
+  const a = itemById([...S.sel][0]);
+  if (!a) return el.classList.add('closed');
+  el.dataset.for = a.id;
+  const trash = S.view.type === 'trash';
+  let preview;
+  if (a.kind === 'image') preview = `<div class="preview" data-open>${a.hasThumb ? `<img src="${thumbUrl(a)}" alt="">` : `<img src="${fileUrl(a)}" alt="">`}</div>`;
+  else if (a.kind === 'audio') preview = `<div class="preview audio">${audioTile(a, true)}</div>`;
+  else if (a.kind === 'video') preview = `<div class="preview" style="cursor:default"><video src="${fileUrl(a)}" controls preload="metadata" ${a.hasThumb ? `poster="${thumbUrl(a)}"` : ''}></video></div>`;
+  else preview = `<div class="preview" style="cursor:default"><div class="file-tile" style="aspect-ratio:auto;padding:30px"><div style="text-align:center">${icon('file', 'lg')}<div class="ext">${esc(a.ext)}</div></div></div></div>`;
+  const chars = a.characterIds.map(charById).filter(Boolean);
+  const cat = catById(a.categoryId);
+  el.innerHTML = `<div class="insp-head"><b>详情</b>
+      ${trash ? '' : `<button class="icon-btn ${a.favorite ? 'on' : ''}" data-i="fav" title="收藏">${icon('heart')}</button>`}
+      <button class="icon-btn" data-i="more" title="更多">${icon('more')}</button>
+      <button class="icon-btn" data-i="close" title="关闭">${icon('x')}</button></div>
+    <div class="insp-body">
+      ${preview}
+      <div class="insp-name"><input class="input" value="${esc(a.name)}" data-f="name" ${trash ? 'disabled' : ''}></div>
+      <div class="insp-row"><span class="stars">${[1, 2, 3, 4, 5].map((n) => `<button class="${n <= a.rating ? 'on' : ''}" data-star="${n}">${icon('star')}</button>`).join('')}</span>
+        <span class="muted" style="font-size:12px;margin-left:auto">${timeAgo(a.createdAt)}添加</span></div>
+
+      <div class="insp-sec"><h4>角色</h4><div class="chips">
+        ${chars.map((c) => `<span class="chip">${avatarHtml(c, 16)}${esc(c.name)}<button class="x" data-rmchar="${c.id}">${icon('x', 'sm')}</button></span>`).join('')}
+        <button class="chip add" data-i="addchar">${icon('plus', 'sm')}关联角色</button></div></div>
+
+      ${secOpts(a) ? `<div class="insp-sec"><h4>所在分区</h4>
+        <button class="btn block" style="justify-content:flex-start" data-i="sec">${icon(secOpts(a).find(([k]) => k === (a.section || 'other'))?.[2] || 'folder')}${esc(SECTION_NAME[a.section] || '其他')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>` : ''}
+
+      <div class="insp-sec"><h4>分类</h4>
+        <button class="btn block" style="justify-content:flex-start" data-i="cat">${icon(cat?.icon || 'inbox')}${esc(cat?.name || '未分类')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>
+
+      <div class="insp-sec"><h4>标签</h4>
+        <div class="tag-input" data-i="tagbox">${a.tags.map((t) => `<span class="chip">#${esc(t)}<button class="x" data-rmtag="${esc(t)}">${icon('x', 'sm')}</button></span>`).join('')}
+        <input placeholder="${a.tags.length ? '' : '输入标签后回车'}" data-f="tag" list="cv-tags"></div>
+        <datalist id="cv-tags">${S.lib.tags.map((t) => `<option value="${esc(t.name)}">`).join('')}</datalist></div>
+
+      <div class="insp-sec"><h4>备注</h4><textarea class="textarea" data-f="note" placeholder="台词、出处、用途、注意事项…">${esc(a.note)}</textarea></div>
+
+      <div class="insp-sec"><h4>信息</h4><dl class="kv">
+        <dt>类型</dt><dd>${KIND_NAME[a.kind]} · ${esc((a.ext || '').toUpperCase())}</dd>
+        ${a.originalName ? `<dt>原文件名</dt><dd title="${esc(a.originalName)}">${esc(a.originalName)}</dd>` : ''}
+        <dt>大小</dt><dd>${fmtSize(a.size)}</dd>
+        ${a.width ? `<dt>尺寸</dt><dd>${a.width} × ${a.height}</dd>` : ''}
+        ${a.duration ? `<dt>时长</dt><dd>${fmtDur(a.duration)}</dd>` : ''}
+        ${a.color ? `<dt>主色</dt><dd><span style="width:14px;height:14px;border-radius:4px;background:${a.color};display:inline-block"></span>${a.color}</dd>` : ''}
+        <dt>存储</dt><dd>${icon(a.storage === 'baidu' ? 'cloud' : 'server', 'sm')}${a.storage === 'baidu' ? '百度网盘' : '服务器'}</dd>
+        <dt>添加于</dt><dd>${fmtDate(a.createdAt)}</dd></dl></div>
+
+      <div class="insp-sec actions-grid">
+        ${trash
+          ? `<button class="btn" data-i="restore">${icon('restore', 'sm')}恢复</button><button class="btn danger" data-i="delete">${icon('trash', 'sm')}永久删除</button>`
+          : `<a class="btn" href="${fileUrl(a, true)}" download>${icon('download', 'sm')}下载</a>
+             <button class="btn" data-i="move">${icon('swap', 'sm')}${a.storage === 'baidu' ? '转存服务器' : '转存网盘'}</button>
+             ${a.kind === 'image' && a.hasThumb ? `<button class="btn" data-i="cover">${icon('user', 'sm')}设为封面</button>` : ''}
+             <button class="btn danger" data-i="delete">${icon('trash', 'sm')}删除</button>`}
+      </div>
+    </div>`;
+  bindInspector(el, a);
+}
+
+function bindInspector(el, a) {
+  const on = (sel, ev, fn) => $(sel, el)?.addEventListener(ev, fn);
+  on('[data-i=close]', 'click', clearSel);
+  on('[data-i=fav]', 'click', async () => (await patchAsset(a.id, { favorite: !a.favorite })) && (loadLibrary(), renderInspector()));
+  on('[data-open]', 'click', () => openAsset(a));
+  on('[data-f=name]', 'change', (e) => e.target.value.trim() && patchAsset(a.id, { name: e.target.value.trim() }));
+  on('[data-f=name]', 'keydown', (e) => e.key === 'Enter' && e.target.blur());
+  on('[data-f=note]', 'change', (e) => patchAsset(a.id, { note: e.target.value }));
+  for (const b of $$('[data-star]', el))
+    b.onclick = async () => {
+      const n = Number(b.dataset.star);
+      await patchAsset(a.id, { rating: a.rating === n ? 0 : n });
+      renderInspector();
+    };
+  for (const b of $$('[data-rmchar]', el))
+    b.onclick = async () => {
+      await patchAsset(a.id, { characterIds: a.characterIds.filter((x) => x !== Number(b.dataset.rmchar)) });
+      loadLibrary();
+      renderInspector();
+    };
+  on('[data-i=addchar]', 'click', (e) =>
+    charMenu(e.currentTarget, a, async (c) => {
+      const ids = a.characterIds.includes(c.id) ? a.characterIds.filter((x) => x !== c.id) : [...a.characterIds, c.id];
+      await patchAsset(a.id, { characterIds: ids });
+      loadLibrary();
+      renderInspector();
+    }),
+  );
+  on('[data-i=sec]', 'click', (e) =>
+    showMenu(e.currentTarget, secOpts(a).map(([k, n, ic]) => ({
+      label: n, icon: ic, checked: (a.section || 'other') === k,
+      onClick: async () => {
+        await patchAsset(a.id, { section: k });
+        renderInspector();
+      },
+    }))),
+  );
+  on('[data-i=cat]', 'click', (e) =>
+    catMenu(e.currentTarget, a.categoryId, async (id) => {
+      await patchAsset(a.id, { categoryId: id });
+      loadLibrary();
+      renderInspector();
+    }),
+  );
+  const tagInp = $('[data-f=tag]', el);
+  on('[data-i=tagbox]', 'click', () => tagInp.focus());
+  tagInp?.addEventListener('keydown', async (e) => {
+    if ((e.key === 'Enter' || e.key === ',' || e.key === '，') && tagInp.value.trim()) {
+      e.preventDefault();
+      const names = tagInp.value.split(/[,，\s]+/).map((s) => s.replace(/^#/, '').trim()).filter(Boolean);
+      tagInp.value = '';
+      tagInp.blur();
+      await patchAsset(a.id, { tags: [...new Set([...a.tags, ...names])] });
+      loadLibrary();
+      renderInspector();
+      $('[data-f=tag]', el)?.focus();
+    } else if (e.key === 'Backspace' && !tagInp.value && a.tags.length) {
+      tagInp.blur();
+      await patchAsset(a.id, { tags: a.tags.slice(0, -1) });
+      loadLibrary();
+      renderInspector();
+      $('[data-f=tag]', el)?.focus();
+    }
+  });
+  for (const b of $$('[data-rmtag]', el))
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      await patchAsset(a.id, { tags: a.tags.filter((t) => t !== b.dataset.rmtag) });
+      loadLibrary();
+      renderInspector();
+    };
+  on('[data-i=delete]', 'click', () => trashSelected([a.id]));
+  on('[data-i=restore]', 'click', () => batch('restore', null, [a.id]).then(() => toast('已恢复')));
+  on('[data-i=move]', 'click', () => moveStorage([a.id], a.storage === 'baidu' ? 'local' : 'baidu'));
+  on('[data-i=cover]', 'click', (e) => {
+    const pick = async (c) => {
+      await api(`/characters/${c.id}`, { method: 'PATCH', body: { coverAssetId: a.id } });
+      toast(`已设为「${c.name}」的封面`);
+      loadLibrary();
+    };
+    const pickIp = async (ip) => {
+      await api(`/ips/${ip.id}`, { method: 'PATCH', body: { coverAssetId: a.id } });
+      toast(`已设为作品「${ip.name}」的封面`);
+      loadLibrary();
+    };
+    if (S.view.type === 'character') return pick(charById(S.view.id));
+    if (S.view.type === 'ip') return pickIp(ipById(S.view.id));
+    const chars = a.characterIds.length ? a.characterIds.map(charById).filter(Boolean) : S.lib.characters;
+    showMenu(e.currentTarget, [
+      { header: '设为谁的封面？' },
+      ...chars.map((c) => ({ label: c.name, html: avatarHtml(c), onClick: () => pick(c) })),
+      ...(S.lib.ips.length ? ['-', ...S.lib.ips.map((ip) => ({ label: `作品：${ip.name}`, icon: 'layers', onClick: () => pickIp(ip) }))] : []),
+    ]);
+  });
+  on('[data-i=more]', 'click', (e) =>
+    showMenu(e.currentTarget, [
+      ...(DESK
+        ? [
+            { label: a.kind === 'image' ? '复制图片（Ctrl+C）' : '复制文件（Ctrl+C）', icon: 'link', onClick: () => copySelected([a.id]) },
+            { label: '在文件夹中显示', icon: 'folder', onClick: () => DESK.reveal(deskItem(a)).catch((err) => toast(err.message, 'err')) },
+            '-',
+          ]
+        : []),
+      { label: '在新标签页打开原文件', icon: 'external', onClick: () => window.open(fileUrl(a)) },
+      { label: '复制文件链接', icon: 'link', onClick: () => navigator.clipboard?.writeText(location.origin + fileUrl(a)).then(() => toast('已复制（需登录后才能访问）')) },
+    ]),
+  );
+  for (const b of $$('[data-play]', el)) b.onclick = (e) => (e.stopPropagation(), togglePlay(a.id));
+}
+
+/** 当前文件夹（角色 / 精灵 / 作品）的信息面板 */
+function renderFolderInfo(el) {
+  const isIp = S.view.type === 'ip';
+  const f = isIp ? ipById(S.view.id) : curChar();
+  if (!f) return el.classList.add('closed');
+  el.classList.remove('closed');
+  const size = S.items.reduce((s, a) => s + a.size, 0);
+  const typeName = isIp ? '作品 IP' : f.kind === 'sprite' ? '精灵' : '角色';
+  const ip = !isIp && ipById(f.ipId);
+  let breakdown = '';
+  if (!isIp && f.kind !== 'sprite') {
+    const cnt = (k) => S.items.filter((a) => (CHAR_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k).length;
+    breakdown = `<div class="insp-sec"><h4>分区</h4><div class="sec-list">${CHAR_SECTIONS.map(([k, n, ic]) => `<button class="sec-row" data-jump="${k}">${icon(ic, 'sm')}<span>${n}</span><b>${cnt(k)}</b></button>`).join('')}</div></div>`;
+  } else if (isIp) {
+    const members = S.lib.characters.filter((c) => c.ipId === f.id);
+    breakdown = `<div class="insp-sec"><h4>成员</h4><div class="sec-list">${members.map((c) => `<button class="sec-row" data-view="character" data-id="${c.id}">${icon(c.kind === 'sprite' ? 'paw' : 'user', 'sm')}<span>${esc(c.name)}</span><b>${c.count}</b></button>`).join('') || '<span class="muted" style="font-size:12.5px">还没有角色或精灵</span>'}</div></div>`;
+  }
+  el.innerHTML = `<div class="insp-head"><b>${typeName}信息</b><button class="icon-btn" data-fi="edit" title="编辑">${icon('edit')}</button></div>
+    <div class="insp-body">
+      <div class="insp-name"><input class="input" value="${esc(f.name)}" data-fi="name"></div>
+      <textarea class="textarea" data-fi="desc" rows="4" placeholder="描述">${esc(f.description || '')}</textarea>
+      <div class="insp-sec"><h4>基本信息</h4><dl class="kv">
+        <dt>类型</dt><dd>${typeName}</dd>
+        ${ip ? `<dt>所属作品</dt><dd>${esc(ip.name)}</dd>` : ''}
+        <dt>文件数</dt><dd>${S.items.length}</dd>
+        <dt>占用空间</dt><dd>${fmtSize(size)}</dd>
+        <dt>更新于</dt><dd>${fmtDate(f.updatedAt)}</dd></dl></div>
+      ${breakdown}
+      <div class="insp-sec actions-grid"><button class="btn" data-act="upload">${icon('upload', 'sm')}上传</button><button class="btn" data-fi="edit">${icon('edit', 'sm')}编辑</button></div>
+    </div>`;
+  const path = isIp ? `/ips/${f.id}` : `/characters/${f.id}`;
+  const save = async (body) => {
+    try {
+      await api(path, { method: 'PATCH', body });
+      loadLibrary();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  $('[data-fi=name]', el).onchange = (e) => e.target.value.trim() && save({ name: e.target.value.trim() });
+  $('[data-fi=name]', el).onkeydown = (e) => e.key === 'Enter' && e.target.blur();
+  $('[data-fi=desc]', el).onchange = (e) => save({ description: e.target.value });
+  $$('[data-fi=edit]', el).forEach((b) => (b.onclick = () => (isIp ? ipModal(f) : characterModal(f))));
+  $$('[data-jump]', el).forEach((b) => (b.onclick = () => $(`.folder-sec[data-sec="${b.dataset.jump}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })));
+}
+
+function renderMulti(el) {
+  const sel = S.items.filter((a) => S.sel.has(a.id));
+  const imgs = sel.filter((a) => a.hasThumb).slice(0, 3);
+  const size = sel.reduce((s, a) => s + a.size, 0);
+  el.dataset.for = '';
+  el.innerHTML = `<div class="insp-head"><b>已选择 ${sel.length} 项</b><button class="icon-btn" data-i="close">${icon('x')}</button></div>
+    <div class="insp-body"><div class="multi-hero"><div class="stack">${imgs.map((a) => `<div style="background-image:url(${thumbUrl(a)})"></div>`).join('') || '<div></div><div></div><div></div>'}</div>
+      <b>${sel.length} 个素材</b><div class="muted" style="font-size:12.5px;margin-top:4px">共 ${fmtSize(size)}</div></div>
+      <p class="muted" style="font-size:12.5px;text-align:center">使用底部操作栏批量修改，或把它们拖到左侧的角色 / 分类上</p></div>`;
+  $('[data-i=close]', el).onclick = clearSel;
+}
+
+/* ================= 批量操作条 ================= */
+function renderBatch() {
+  const el = $('#batch');
+  if (S.sel.size < 2) {
+    el.innerHTML = '';
+    renderPlayer();
+    return;
+  }
+  $('#player').innerHTML = '';
+  const trash = S.view.type === 'trash';
+  el.innerHTML = `<div class="batchbar"><span class="n">${S.sel.size} 项</span><span class="sep"></span>
+    ${trash
+      ? `<button class="btn ghost sm" data-b="restore">${icon('restore', 'sm')}恢复</button><button class="btn ghost sm danger" data-b="delete">${icon('trash', 'sm')}永久删除</button>`
+      : `<button class="btn ghost sm" data-b="fav">${icon('heart', 'sm')}收藏</button>
+         <button class="btn ghost sm" data-b="char">${icon('users', 'sm')}角色</button>
+         <button class="btn ghost sm" data-b="cat">${icon('folder', 'sm')}分类</button>
+         <button class="btn ghost sm" data-b="tag">${icon('tag', 'sm')}标签</button>
+         <button class="btn ghost sm" data-b="move">${icon('swap', 'sm')}转存</button>
+         <button class="btn ghost sm danger" data-b="delete">${icon('trash', 'sm')}删除</button>`}
+    <span class="sep"></span><button class="icon-btn" data-b="clear" title="取消选择">${icon('x')}</button></div>`;
+  const ids = () => [...S.sel];
+  const b = (k, fn) => $(`[data-b=${k}]`, el)?.addEventListener('click', fn);
+  b('clear', clearSel);
+  b('restore', () => batch('restore').then(() => toast('已恢复')));
+  b('delete', () => trashSelected());
+  b('fav', () => {
+    const allFav = S.items.filter((a) => S.sel.has(a.id)).every((a) => a.favorite);
+    batch('favorite', !allFav).then(() => toast(allFav ? '已取消收藏' : '已收藏'));
+  });
+  b('char', (e) =>
+    showMenu(e.currentTarget, [
+      { header: '添加到角色' },
+      ...S.lib.characters.map((c) => ({ label: c.name, html: avatarHtml(c), onClick: () => batch('addCharacter', c.id).then(() => toast(`已关联到「${c.name}」`)) })),
+      ...(S.view.type === 'character' ? ['-', { label: `从「${charById(S.view.id)?.name}」移除`, icon: 'x', danger: true, onClick: () => batch('removeCharacter', S.view.id) }] : []),
+      '-',
+      { label: '新建角色…', icon: 'plus', onClick: () => characterModal() },
+    ]),
+  );
+  b('cat', (e) => catMenu(e.currentTarget, undefined, (id) => batch('category', id).then(() => toast('分类已更新'))));
+  b('tag', async () => {
+    const v = await promptDialog(`为 ${S.sel.size} 个素材添加标签`, '', '多个标签用逗号分隔');
+    if (!v) return;
+    const list = ids();
+    for (const t of v.split(/[,，\s]+/).filter(Boolean)) await batch('addTag', t.replace(/^#/, ''), list);
+    toast('标签已添加');
+  });
+  b('move', (e) =>
+    showMenu(e.currentTarget, [
+      { label: '转存到百度网盘', icon: 'cloud', onClick: () => moveStorage(ids(), 'baidu') },
+      { label: '转存到服务器', icon: 'server', onClick: () => moveStorage(ids(), 'local') },
+    ]),
+  );
+}
+
+/* ================= 全局事件 ================= */
+function bindGlobal() {
+  const root = $('.app');
+
+  // 点击委托
+  root.addEventListener('click', async (e) => {
+    const t = e.target;
+    const caret = t.closest('[data-caret]');
+    if (caret) {
+      const id = Number(caret.dataset.caret);
+      S.collapsed.has(id) ? S.collapsed.delete(id) : S.collapsed.add(id);
+      localStorage.setItem('cv-collapsed', JSON.stringify([...S.collapsed]));
+      return renderSide();
+    }
+    const more = t.closest('[data-more]');
+    if (more) {
+      e.stopPropagation();
+      const [kind, id] = more.dataset.more.split(':');
+      return kind === 'char' ? charItemMenu(more, Number(id)) : kind === 'ip' ? ipItemMenu(more, Number(id)) : catItemMenu(more, Number(id));
+    }
+    const upsec = t.closest('[data-upsec]');
+    if (upsec) return pickFiles((files) => quickUpload(files, viewPreset(upsec.dataset.upsec || undefined)));
+    const nav = t.closest('[data-view]');
+    if (nav) return setView(nav.dataset.id ? { type: nav.dataset.view, id: isNaN(nav.dataset.id) ? nav.dataset.id : Number(nav.dataset.id) } : { type: nav.dataset.view });
+    const tag = t.closest('[data-tag]');
+    if (tag) return setView(S.view.type === 'tag' && S.view.id === tag.dataset.tag ? { type: 'all' } : { type: 'tag', id: tag.dataset.tag });
+    const kind = t.closest('[data-kind]');
+    if (kind) {
+      S.kind = kind.dataset.kind;
+      $$('[data-kind]').forEach((b) => b.classList.toggle('on', b === kind));
+      return loadItems();
+    }
+    const act = t.closest('[data-act]')?.dataset.act;
+    if (act) return actions[act]?.(t.closest('[data-act]'));
+
+    const play = t.closest('#grid [data-play]');
+    if (play) return (e.stopPropagation(), togglePlay(Number(play.dataset.play)));
+    const fav = t.closest('#grid [data-fav]');
+    if (fav) {
+      const a = itemById(Number(fav.dataset.fav));
+      await patchAsset(a.id, { favorite: !a.favorite });
+      loadLibrary();
+      return renderInspector();
+    }
+    const card = t.closest('#grid .card');
+    if (card) return select(Number(card.dataset.id), e);
+    if (t.closest('#grid') || t.id === 'content' || t.classList.contains('content-inner')) clearSel();
+  });
+
+  $('#grid').addEventListener('dblclick', (e) => {
+    const card = e.target.closest('.card');
+    if (card && !e.target.closest('[data-play],[data-fav]')) openAsset(itemById(Number(card.dataset.id)));
+  });
+  $('#grid').addEventListener('load', (e) => {
+    if (e.target.tagName === 'IMG') {
+      e.target.classList.add('loaded');
+      loaded.add(e.target.getAttribute('src'));
+    }
+  }, true);
+  $('#grid').addEventListener('error', (e) => {
+    if (e.target.tagName === 'IMG') e.target.closest('.media').innerHTML = `<div class="file-tile">${icon('image', 'lg')}</div>`;
+  }, true);
+
+  // 无限滚动
+  $('#content').addEventListener('scroll', (e) => {
+    const c = e.target;
+    if (!S.loading && S.items.length < S.total && c.scrollTop + c.clientHeight > c.scrollHeight - 600) loadItems({ append: true });
+  });
+
+  // 尺寸变化重新排布
+  new ResizeObserver(debounce(() => {
+    const el = $('#grid');
+    const gap = S.size < 180 ? 10 : 14;
+    if (colsFor(el.clientWidth, gap) !== lastCols) renderGrid();
+  }, 80)).observe($('#grid'));
+
+  // 桌面版：按下鼠标时预先把原文件下载到本地缓存，拖出窗口时即可立刻交给系统
+  if (DESK) {
+    root.addEventListener('pointerdown', (e) => {
+      S.nativeDrag = null;
+      const card = e.target.closest?.('#grid .card');
+      if (!card || e.button !== 0) return;
+      const id = Number(card.dataset.id);
+      const ids = S.sel.has(id) ? [...S.sel] : [id];
+      DESK.prefetch(ids.map(itemById).filter(Boolean).map(deskItem));
+    });
+  }
+
+  // 卡片拖拽：网页版用 HTML 拖拽（拖到侧边栏等处归类）；桌面版改为系统原生文件拖拽，可直接拖出窗口
+  root.addEventListener('dragstart', (e) => {
+    const card = e.target.closest?.('.card');
+    if (!card) return;
+    const id = Number(card.dataset.id);
+    if (!S.sel.has(id)) select(id);
+    if (DESK) {
+      e.preventDefault();
+      S.nativeDrag = [...S.sel];
+      DESK.startDrag(S.nativeDrag.map(itemById).filter(Boolean).map(deskItem));
+      return;
+    }
+    e.dataTransfer.setData('application/x-cv-assets', JSON.stringify([...S.sel]));
+    e.dataTransfer.effectAllowed = 'copyMove';
+    $$('#grid .card.sel').forEach((c) => c.classList.add('dragging'));
+  });
+  root.addEventListener('dragend', () => $$('.card.dragging').forEach((c) => c.classList.remove('dragging')));
+  // 已有素材拖到：侧边栏角色 / 作品 / 分类，作品页的角色卡，或文件夹里的某个分区
+  const isCards = (e) => !!S.nativeDrag || e.dataTransfer?.types?.includes('application/x-cv-assets');
+  const cardTarget = (e) => e.target.closest?.('[data-drop], [data-sec]');
+  root.addEventListener('dragover', (e) => {
+    if (!isCards(e)) return;
+    const tgt = cardTarget(e);
+    $$('.drop-target').forEach((x) => x !== tgt && x.classList.remove('drop-target'));
+    if (!tgt) return;
+    e.preventDefault();
+    tgt.classList.add('drop-target');
+  });
+  root.addEventListener('drop', async (e) => {
+    if (!isCards(e)) return;
+    const tgt = cardTarget(e);
+    $$('.drop-target').forEach((x) => x.classList.remove('drop-target'));
+    const raw = S.nativeDrag ? JSON.stringify(S.nativeDrag) : e.dataTransfer.getData('application/x-cv-assets');
+    if (S.nativeDrag) (e.preventDefault(), e.stopPropagation(), (S.nativeDrag = null)); // 自己拖出去又拖回来，不当作新文件上传
+    if (!tgt || !raw) return;
+    e.preventDefault();
+    const ids = JSON.parse(raw);
+    if (tgt.dataset.sec !== undefined && !tgt.dataset.drop) {
+      const p = viewPreset(tgt.dataset.sec || undefined);
+      if (!p) return;
+      await batch('place', { characterId: p.characterIds[0], ipId: p.ipId, section: tgt.dataset.sec || null }, ids);
+      return toast(`已放入「${p.label}」`);
+    }
+    const [kind, id] = tgt.dataset.drop.split(':');
+    if (kind === 'character') await batch('addCharacter', Number(id), ids).then(() => toast(`已关联 ${ids.length} 项到「${charById(Number(id))?.name}」`));
+    if (kind === 'ip') await batch('ip', Number(id), ids).then(() => toast(`已放入作品「${ipById(Number(id))?.name}」`));
+    if (kind === 'category') await batch('category', Number(id), ids).then(() => toast(`已移动 ${ids.length} 项到「${catById(Number(id))?.name}」`));
+    if (kind === 'favorite') await batch('favorite', true, ids).then(() => toast('已收藏'));
+    if (kind === 'trash') await trashSelected(ids);
+  });
+
+  // 外部文件拖入上传：在角色 / 精灵 / 作品文件夹里，拖到哪个分区就直接传到哪个分区
+  let depth = 0;
+  let dz = null;
+  const hasFiles = (e) => !S.nativeDrag && e.dataTransfer?.types?.includes('Files');
+  window.addEventListener('drop', (e) => S.nativeDrag && (e.preventDefault(), e.stopImmediatePropagation(), (S.nativeDrag = null)));
+  window.addEventListener('dragover', (e) => S.nativeDrag && e.preventDefault());
+  const secUnder = (e) => (isFolderView() ? e.target.closest?.('.folder-sec[data-sec]') : null);
+  window.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    depth++;
+    if (!dz && !isFolderView()) {
+      dz = h(`<div class="dropzone"><div>${icon('upload')}<b>松开即可上传</b><span class="muted">支持图片、语音、视频等任意文件</span></div></div>`);
+      document.body.append(dz);
+    }
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (!hasFiles(e)) return;
+    if (--depth <= 0) (dz?.remove(), (dz = null), (depth = 0), $$('.drop-hot').forEach((x) => x.classList.remove('drop-hot')));
+  });
+  window.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const sec = secUnder(e);
+    $$('.drop-hot').forEach((x) => x !== sec && x.classList.remove('drop-hot'));
+    sec?.classList.add('drop-hot');
+  });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dz?.remove();
+    dz = null;
+    depth = 0;
+    $$('.drop-hot').forEach((x) => x.classList.remove('drop-hot'));
+    const files = [...e.dataTransfer.files];
+    if (!files.length) return;
+    const sec = secUnder(e);
+    if (sec) return quickUpload(files, viewPreset(sec.dataset.sec || undefined));
+    openUpload(files, viewPreset());
+  });
+
+  // 粘贴上传
+  window.addEventListener('paste', (e) => {
+    if (e.target.matches?.('input, textarea')) return;
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) openUpload(files.map((f, i) => (f.name === 'image.png' ? new File([f], `粘贴图片_${Date.now()}_${i}.png`, { type: f.type }) : f)), viewPreset());
+  });
+
+  // 快捷键
+  window.addEventListener('keydown', (e) => {
+    if (document.querySelector('.overlay, .lightbox')) return;
+    const typing = e.target.matches('input, textarea, select');
+    if ((e.key === '/' || (e.key === 'k' && (e.ctrlKey || e.metaKey))) && !typing) {
+      e.preventDefault();
+      return $('[data-search]').focus();
+    }
+    if (typing) return e.key === 'Escape' && e.target.blur();
+    if (e.key === 'Escape') (closeMenu(), clearSel());
+    if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel.size) trashSelected();
+    if (e.key === 'a' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      S.sel = new Set(S.items.map((a) => a.id));
+      updateCards();
+      renderInspector();
+      renderBatch();
+    }
+    if (DESK && e.key.toLowerCase() === 'c' && (e.ctrlKey || e.metaKey) && S.sel.size && !getSelection().toString()) {
+      e.preventDefault();
+      copySelected();
+    }
+    if (e.key === ' ' && S.sel.size === 1) {
+      e.preventDefault();
+      openAsset(itemById([...S.sel][0]));
+    }
+    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && S.sel.size === 1) {
+      const i = S.items.findIndex((a) => S.sel.has(a.id)) + (e.key === 'ArrowRight' ? 1 : -1);
+      if (S.items[i]) {
+        select(S.items[i].id);
+        $(`.card[data-id="${S.items[i].id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    }
+  });
+}
+
+/* ================= 侧边栏项菜单 ================= */
+function ipItemMenu(anchor, id) {
+  const ip = ipById(id);
+  showMenu(anchor, [
+    { label: '新建角色', icon: 'user', onClick: () => characterModal(null, { ipId: id, kind: 'character' }) },
+    { label: '新建精灵', icon: 'paw', onClick: () => characterModal(null, { ipId: id, kind: 'sprite' }) },
+    '-',
+    { label: '编辑作品', icon: 'edit', onClick: () => ipModal(ip) },
+    {
+      label: '删除作品', icon: 'trash', danger: true,
+      onClick: async () => {
+        if (!(await confirmDialog('删除作品', `删除「${ip.name}」？其中的角色、精灵和素材都会保留，只是不再归属这个作品。`, { ok: '删除', danger: true }))) return;
+        await api(`/ips/${id}`, { method: 'DELETE' });
+        toast('作品已删除');
+        await loadLibrary();
+        loadItems();
+      },
+    },
+  ]);
+}
+
+function charItemMenu(anchor, id) {
+  const c = charById(id);
+  const what = c.kind === 'sprite' ? '精灵' : '角色';
+  showMenu(anchor, [
+    { label: `编辑${what}`, icon: 'edit', onClick: () => characterModal(c) },
+    { label: '上传', icon: 'upload', onClick: () => (setView({ type: 'character', id }), actions.upload()) },
+    '-',
+    {
+      label: `删除${what}`, icon: 'trash', danger: true,
+      onClick: async () => {
+        if (!(await confirmDialog(`删除${what}`, `删除「${c.name}」？素材本身不会被删除，只会解除关联。`, { ok: '删除', danger: true }))) return;
+        await api(`/characters/${id}`, { method: 'DELETE' });
+        toast('角色已删除');
+        await loadLibrary();
+        loadItems();
+      },
+    },
+  ]);
+}
+function catItemMenu(anchor, id) {
+  const c = catById(id);
+  showMenu(anchor, [
+    { label: '编辑分类', icon: 'edit', onClick: () => categoryModal(c) },
+    '-',
+    {
+      label: '删除分类', icon: 'trash', danger: true,
+      onClick: async () => {
+        if (!(await confirmDialog('删除分类', `删除「${c.name}」？其中的素材会变为未分类，不会被删除。`, { ok: '删除', danger: true }))) return;
+        await api(`/categories/${id}`, { method: 'DELETE' });
+        toast('分类已删除');
+        await loadLibrary();
+        loadItems();
+      },
+    },
+  ]);
+}
+
+function pickFiles(cb) {
+  const inp = h('<input type="file" multiple hidden>');
+  inp.onchange = () => inp.files.length && cb([...inp.files]);
+  document.body.append(inp);
+  inp.click();
+  setTimeout(() => inp.remove(), 60000);
+}
+
+const actions = {
+  upload: () => pickFiles((files) => openUpload(files, viewPreset())),
+  'new-char': () => characterModal(),
+  'new-ip': () => ipModal(),
+  'new-menu': (btn) =>
+    showMenu(btn, [
+      { label: '新建作品 IP', icon: 'layers', onClick: () => ipModal() },
+      { label: '新建角色', icon: 'user', onClick: () => characterModal(null, { ipId: S.view.type === 'ip' ? S.view.id : curChar()?.ipId, kind: 'character' }) },
+      { label: '新建精灵', icon: 'paw', onClick: () => characterModal(null, { ipId: S.view.type === 'ip' ? S.view.id : curChar()?.ipId, kind: 'sprite' }) },
+    ]),
+  'new-char-in': (btn) => characterModal(null, { ipId: Number(btn.dataset.ip), kind: 'character' }),
+  'new-sprite-in': (btn) => characterModal(null, { ipId: Number(btn.dataset.ip), kind: 'sprite' }),
+  'edit-ip': () => ipModal(ipById(S.view.id)),
+  'edit-char': () => characterModal(charById(S.view.id)),
+  'new-cat': () => categoryModal(),
+  settings: () => settingsModal(),
+  bind: () => settingsModal('baidu'),
+  import: () => baiduImport(),
+  nav: () => $('.app').classList.toggle('nav-open'),
+  sort: (btn) =>
+    showMenu(btn, Object.entries(SORTS).map(([k, n]) => ({
+      label: n, checked: S.sort === k,
+      onClick: () => {
+        S.sort = k;
+        localStorage.setItem('cv-sort', k);
+        renderToolbar();
+        loadItems();
+      },
+    }))),
+  theme: () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+  },
+};
+
+export function setTheme(t) {
+  localStorage.setItem('cv-theme', t);
+  const real = t === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t;
+  document.documentElement.dataset.theme = real;
+  $('meta[name=theme-color]').content = real === 'dark' ? '#0d0e12' : '#f5f5f8';
+  renderSide();
+}
+
+// 移动端点击遮罩关闭侧栏
+document.addEventListener('click', (e) => {
+  const app = $('.app');
+  if (app?.classList.contains('nav-open') && !e.target.closest('.sidebar, .menu-btn')) app.classList.remove('nav-open');
+});
+
+boot();

@@ -1,0 +1,676 @@
+import {
+  icon, $, $$, esc, h, api, toast, modal, confirmDialog, fmtSize, uploadXHR, analyzeFile, fileUrl, CATEGORY_ICONS, SWATCHES, CHAR_SECTIONS, IP_SECTIONS,
+} from './lib.js';
+import { S, charById, ipById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView } from './app.js';
+
+/* ================= 上传 ================= */
+const AUTO_CAT = { audio: ['语音', '音频', '配音'], image: [], video: ['视频'] };
+const defaultStorage = () => (S.me.settings?.defaultStorage === 'baidu' && S.baidu.bound ? 'baidu' : 'local');
+const autoNameOn = () => S.me.settings?.autoName !== false;
+
+/** 命名预览：爱弥斯_四视图_01 */
+function namePreview(preset, section) {
+  const c = charById(preset?.characterIds?.[0]);
+  const secName = (k) => [...CHAR_SECTIONS, ...IP_SECTIONS].find(([x]) => x === k)?.[1] || '其他';
+  if (c) return c.kind === 'sprite' ? `${c.name}_01` : `${c.name}_${section === 'auto' ? '分区' : secName(section)}_01`;
+  if (preset?.ipId) return `${ipById(preset.ipId)?.name}_${secName(section)}_01`;
+  return null;
+}
+
+/** 直接上传到某个文件夹 / 分区，不弹窗 */
+export function quickUpload(files, preset) {
+  if (!files.length) return;
+  if (!preset) return openUpload(files);
+  const storage = defaultStorage();
+  for (const f of files) enqueue(f, { storage, characterIds: preset.characterIds, catVal: 'auto', tags: [], section: preset.section, ipId: preset.ipId, autoName: autoNameOn() });
+  toast(`正在上传 ${files.length} 个文件到「${preset.label}」${storage === 'baidu' ? '（百度网盘）' : ''}`, 'info');
+}
+
+export function openUpload(files, preset) {
+  if (!files.length) return;
+  const settings = S.me.settings || {};
+  let storage = defaultStorage();
+  const chars = new Set(preset?.characterIds || []);
+  const presetChar = charById(preset?.characterIds?.[0]);
+  const secList = presetChar && presetChar.kind !== 'sprite' ? CHAR_SECTIONS : !presetChar && preset?.ipId ? IP_SECTIONS : null;
+  const defaultCat = S.view.type === 'category' ? S.view.id : 'auto';
+  const total = files.reduce((s, f) => s + f.size, 0);
+
+  const body = h(`<div>
+    <div class="field"><label>${files.length} 个文件 · ${fmtSize(total)}</label><div class="file-list">
+      ${files.slice(0, 40).map((f, i) => `<div class="thumb" data-ft="${i}" title="${esc(f.name)}">${esc((f.name.split('.').pop() || '').slice(0, 4))}</div>`).join('')}
+      ${files.length > 40 ? `<div class="thumb">+${files.length - 40}</div>` : ''}</div></div>
+    <div class="field"><label>存储位置</label><div class="store-pick">
+      <button class="store-opt" data-store="local"><span class="ic">${icon('server')}</span><span><b>服务器</b><small>速度快，占用服务器空间</small></span></button>
+      <button class="store-opt baidu" data-store="baidu" ${S.baidu.bound ? '' : 'disabled'}><span class="ic">${icon('cloud')}</span><span><b>百度网盘</b><small>${S.baidu.bound ? '直传网盘，节省服务器空间' : S.baidu.enabled ? '尚未绑定，可在设置中绑定' : '服务器未配置网盘'}</small></span></button>
+    </div></div>
+    ${secList ? `<div class="field"><label>放入「${esc(preset.label.split(' · ')[0])}」的分区</label><div class="chips" data-secs>
+      ${presetChar ? `<button class="chip pick" data-s="auto">${icon('sparkle', 'sm')}自动（语音 → 语音，其余 → 其他）</button>` : ''}
+      ${secList.map(([k, n, ic]) => `<button class="chip pick" data-s="${k}">${icon(ic, 'sm')}${n}</button>`).join('')}</div></div>` : ''}
+    ${preset ? `<label class="check-row"><input type="checkbox" data-an ${autoNameOn() ? 'checked' : ''}><span>自动命名为 <code data-np></code>、<code>…02</code> 依次编号<small class="muted">（原文件名会保留在详情里）</small></span></label>` : ''}
+    <div class="field"><label>关联角色</label><div class="chips" data-chars>
+      ${S.lib.characters.map((c) => `<button class="chip pick" data-c="${c.id}"><span class="dot" style="background:${c.color}"></span>${esc(c.name)}</button>`).join('') || '<span class="muted" style="font-size:13px">还没有角色，可稍后在详情中关联</span>'}
+    </div></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+      <div class="field"><label>分类</label><select class="select" data-cat>
+        <option value="auto">自动（语音 → 语音分类）</option><option value="">不分类</option>
+        ${S.lib.categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>标签</label><input class="input" data-tags placeholder="用逗号分隔，可留空"></div>
+    </div></div>`);
+
+  // 预览图
+  files.slice(0, 40).forEach((f, i) => {
+    if (f.type.startsWith('image/') && f.size < 30 * 1024 * 1024) {
+      const u = URL.createObjectURL(f);
+      const el = $(`[data-ft="${i}"]`, body);
+      el.style.backgroundImage = `url(${u})`;
+      el.textContent = '';
+    }
+  });
+  $('[data-cat]', body).value = String(defaultCat);
+  const syncStore = () => $$('[data-store]', body).forEach((b) => b.classList.toggle('on', b.dataset.store === storage));
+  syncStore();
+  $$('[data-store]', body).forEach((b) => (b.onclick = () => ((storage = b.dataset.store), syncStore())));
+  $$('[data-c]', body).forEach((b) => {
+    b.classList.toggle('on', chars.has(Number(b.dataset.c)));
+    b.onclick = () => {
+      const id = Number(b.dataset.c);
+      chars.has(id) ? chars.delete(id) : chars.add(id);
+      b.classList.toggle('on', chars.has(id));
+    };
+  });
+  let section = preset?.section || (presetChar ? 'auto' : 'other');
+  const syncSec = () => {
+    $$('[data-secs] [data-s]', body).forEach((b) => b.classList.toggle('on', b.dataset.s === section));
+    const np = $('[data-np]', body);
+    if (np) np.textContent = namePreview(preset, section) + '.' + (files[0].name.split('.').pop() || '');
+  };
+  syncSec();
+  $$('[data-secs] [data-s]', body).forEach((b) => (b.onclick = () => ((section = b.dataset.s), syncSec())));
+
+  const m = modal({ title: preset ? `上传到「${preset.label.split(' · ')[0]}」` : '上传素材', body, footer: `<button class="btn" data-x>取消</button><button class="btn primary" data-go>${icon('upload')}开始上传</button>` });
+  $('[data-x]', m.el).onclick = m.close;
+  $('[data-go]', m.el).onclick = () => {
+    const catVal = $('[data-cat]', body).value;
+    const tags = $('[data-tags]', body).value.split(/[,，]+/).map((s) => s.replace(/^#/, '').trim()).filter(Boolean);
+    m.close();
+    if (settings.defaultStorage !== storage) {
+      S.me.settings = { ...settings, defaultStorage: storage };
+      api('/me/settings', { method: 'PATCH', body: { defaultStorage: storage } }).catch(() => {});
+    }
+    const an = $('[data-an]', body);
+    const autoName = an ? an.checked : false;
+    if (an && autoName !== autoNameOn()) {
+      S.me.settings = { ...S.me.settings, autoName };
+      api('/me/settings', { method: 'PATCH', body: { autoName } }).catch(() => {});
+    }
+    for (const f of files) enqueue(f, { storage, characterIds: [...chars], catVal, tags, section: secList ? section : preset?.section, ipId: preset?.ipId, autoName });
+  };
+}
+
+function pickCategory(file, catVal) {
+  if (catVal !== 'auto') return catVal || null;
+  const kind = file.type.split('/')[0] || (/\.(mp3|wav|ogg|flac|m4a|aac|opus)$/i.test(file.name) ? 'audio' : '');
+  for (const name of AUTO_CAT[kind] || []) {
+    const c = S.lib.categories.find((x) => x.name === name);
+    if (c) return c.id;
+  }
+  return null;
+}
+
+/* ---- 上传队列 ---- */
+const queue = [];
+let running = 0;
+let panel = null;
+let hideTimer = null;
+
+function enqueue(file, opts) {
+  const job = { file, opts, status: 'wait', progress: 0, error: '' };
+  queue.push(job);
+  renderQueue();
+  pump();
+}
+
+function pump() {
+  while (running < 3) {
+    const job = queue.find((j) => j.status === 'wait');
+    if (!job) break;
+    running++;
+    runJob(job).finally(() => {
+      running--;
+      renderQueue();
+      refresh();
+      pump();
+    });
+  }
+}
+
+async function runJob(job) {
+  job.status = 'prep';
+  renderQueue();
+  try {
+    const { meta, thumb } = await analyzeFile(job.file);
+    if (thumb) job.thumbUrl = URL.createObjectURL(thumb);
+    const form = new FormData();
+    form.append('meta', JSON.stringify({
+      ...meta, storage: job.opts.storage, characterIds: job.opts.characterIds, categoryId: pickCategory(job.file, job.opts.catVal), tags: job.opts.tags,
+      section: job.opts.section, ipId: job.opts.ipId, autoName: job.opts.autoName,
+    }));
+    if (thumb) form.append('thumb', thumb, 'thumb.webp');
+    form.append('file', job.file, job.file.name);
+    job.status = 'up';
+    renderQueue();
+    await uploadXHR(form, (p) => {
+      job.progress = p;
+      if (p >= 1 && job.opts.storage === 'baidu') job.status = 'sync';
+      updateJob(job);
+    });
+    job.status = 'done';
+  } catch (e) {
+    job.status = 'err';
+    job.error = e.message;
+  }
+}
+
+const STATUS = { wait: '等待中', prep: '正在读取…', up: '上传中', sync: '正在写入百度网盘…', done: '完成', err: '失败' };
+
+function renderQueue() {
+  if (!queue.length) return;
+  const done = queue.filter((j) => j.status === 'done').length;
+  const err = queue.filter((j) => j.status === 'err').length;
+  const active = queue.length - done - err;
+  if (!panel) {
+    panel = h(`<div class="uploads"><div class="uploads-h"><span></span><button class="icon-btn" data-close>${icon('x')}</button></div><div class="uploads-list"></div></div>`);
+    $('[data-close]', panel).onclick = () => {
+      if (active && !confirm('仍有文件在上传，关闭面板不会中断上传。确定关闭？')) return;
+      panel.remove();
+      panel = null;
+      if (!active) queue.length = 0;
+    };
+    document.body.append(panel);
+  }
+  $('.uploads-h span', panel).innerHTML = active ? `${icon('loader', 'sm spin')} 正在上传 ${done}/${queue.length}` : `上传完成 ${done} 项${err ? `，<span style="color:var(--danger)">${err} 项失败</span>` : ''}`;
+  $('.uploads-list', panel).innerHTML = queue
+    .map((j, i) => `<div class="up-item" data-j="${i}"><div class="th" style="${j.thumbUrl ? `background-image:url(${j.thumbUrl})` : ''}">${j.thumbUrl ? '' : esc((j.file.name.split('.').pop() || '').slice(0, 4))}</div>
+      <div class="info"><div class="nm">${esc(j.file.name)}</div><div class="st ${j.status === 'err' ? 'err' : j.status === 'done' ? 'ok' : ''}">${esc(j.status === 'err' ? j.error : STATUS[j.status])}${j.status === 'up' ? ` ${Math.round(j.progress * 100)}%` : ''}</div>
+      ${['up', 'sync'].includes(j.status) ? `<div class="bar"><i style="width:${j.progress * 100}%"></i></div>` : ''}</div></div>`)
+    .join('');
+  clearTimeout(hideTimer);
+  if (!active && !err)
+    hideTimer = setTimeout(() => {
+      panel?.remove();
+      panel = null;
+      queue.length = 0;
+    }, 3500);
+}
+
+function updateJob(job) {
+  const el = panel && $(`[data-j="${queue.indexOf(job)}"]`, panel);
+  if (!el) return renderQueue();
+  const st = $('.st', el);
+  st.textContent = STATUS[job.status] + (job.status === 'up' ? ` ${Math.round(job.progress * 100)}%` : '');
+  const bar = $('.bar i', el);
+  if (bar) bar.style.width = job.progress * 100 + '%';
+  else renderQueue();
+}
+
+window.addEventListener('beforeunload', (e) => {
+  if (queue.some((j) => ['wait', 'prep', 'up', 'sync'].includes(j.status))) e.preventDefault();
+});
+
+/* ================= 角色编辑 ================= */
+/** 颜色选择（色板 + 自定义） */
+function colorPicker(body, initial, onChange) {
+  let color = initial;
+  const sync = () => $$('[data-sw]', body).forEach((b) => b.classList.toggle('on', b.dataset.sw === color));
+  sync();
+  $$('[data-sw]', body).forEach((b) => (b.onclick = () => ((color = b.dataset.sw), sync(), onChange(color))));
+  $('[data-cc]', body).oninput = (e) => ((color = e.target.value), sync(), onChange(color));
+}
+const swatchHtml = (color) =>
+  `<div class="swatches">${SWATCHES.map((s) => `<button style="background:${s}" data-sw="${s}"></button>`).join('')}
+   <input type="color" data-cc value="${color}" style="width:28px;height:28px;border:0;padding:0;background:none;cursor:pointer" title="自定义颜色"></div>`;
+
+/** 新建 / 编辑 角色或精灵。opts: { ipId, kind } */
+export function characterModal(c, opts = {}) {
+  const edit = !!c;
+  let kind = c?.kind || opts.kind || 'character';
+  let color = c?.color || SWATCHES[S.lib.characters.length % SWATCHES.length];
+  const ipId = c ? c.ipId : opts.ipId ?? null;
+  const word = () => (kind === 'sprite' ? '精灵' : '角色');
+  const body = h(`<div>
+    <div class="field"><label>类型</label><div class="seg" data-kind-seg>
+      <button data-k="character">${icon('user', 'sm')}角色<span class="muted" style="font-size:11.5px">· 四视图 / 表情差分 / 语音…</span></button>
+      <button data-k="sprite">${icon('paw', 'sm')}精灵<span class="muted" style="font-size:11.5px">· 直接放图</span></button></div></div>
+    <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:12px">
+      <div class="field"><label data-nl>名称</label><input class="input" data-n value="${esc(c?.name || '')}" maxlength="40"></div>
+      <div class="field"><label>所属作品 IP</label><select class="select" data-ip><option value="">不归属任何作品</option>
+        ${S.lib.ips.map((i) => `<option value="${i.id}" ${i.id === ipId ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></div>
+    </div>
+    <div class="field"><label>代表色</label>${swatchHtml(color)}</div>
+    <div class="field"><label data-dl>设定</label><textarea class="textarea" data-d rows="7">${esc(c?.description || '')}</textarea></div>
+    ${edit ? `<p class="muted" style="font-size:12.5px;margin:0">提示：在任意图片的详情面板中点击「设为封面」即可更换封面。</p>` : ''}
+  </div>`);
+  colorPicker(body, color, (v) => (color = v));
+  const m = modal({
+    title: '',
+    body,
+    footer: `${edit ? `<button class="btn danger left" data-del>${icon('trash', 'sm')}删除</button>${c.coverAssetId ? `<button class="btn left" data-uncover>移除封面</button>` : ''}` : ''}<button class="btn" data-x>取消</button><button class="btn primary" data-ok>${edit ? '保存' : '创建'}</button>`,
+  });
+  const syncKind = () => {
+    $$('[data-k]', body).forEach((b) => b.classList.toggle('on', b.dataset.k === kind));
+    $('.modal-h h3', m.el).textContent = `${edit ? '编辑' : '新建'}${word()}`;
+    $('[data-nl]', body).textContent = `${word()}名称`;
+    $('[data-n]', body).placeholder = kind === 'sprite' ? '例如：奇波' : '例如：爱弥斯';
+    $('[data-dl]', body).textContent = kind === 'sprite' ? '精灵设定' : '人设设定';
+    $('[data-d]', body).placeholder = kind === 'sprite' ? '习性、能力、外形特点……' : '性格、外貌、年龄、身高、口癖、背景故事、人际关系……';
+  };
+  syncKind();
+  $$('[data-k]', body).forEach((b) => (b.onclick = () => ((kind = b.dataset.k), syncKind())));
+  $('[data-x]', m.el).onclick = m.close;
+  $('[data-ok]', m.el).onclick = async () => {
+    const ipVal = $('[data-ip]', body).value;
+    const payload = { name: $('[data-n]', body).value.trim(), color, description: $('[data-d]', body).value, kind, ipId: ipVal ? Number(ipVal) : null };
+    if (!payload.name) return toast(`请输入${word()}名称`, 'err');
+    try {
+      if (edit) await api(`/characters/${c.id}`, { method: 'PATCH', body: payload });
+      else {
+        const r = await api('/characters', { method: 'POST', body: payload });
+        m.close();
+        await loadLibrary();
+        setView({ type: 'character', id: r.id });
+        return toast(`已创建${word()}「${payload.name}」`);
+      }
+      m.close();
+      toast('已保存');
+      loadLibrary();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  $('[data-uncover]', m.el)?.addEventListener('click', async () => {
+    await api(`/characters/${c.id}`, { method: 'PATCH', body: { coverAssetId: null } });
+    m.close();
+    loadLibrary();
+  });
+  $('[data-del]', m.el)?.addEventListener('click', async () => {
+    if (!(await confirmDialog('删除角色', `删除「${c.name}」？素材本身不会被删除，只会解除关联。`, { ok: '删除', danger: true }))) return;
+    await api(`/characters/${c.id}`, { method: 'DELETE' });
+    m.close();
+    toast('角色已删除');
+    await loadLibrary();
+    loadItems();
+  });
+}
+
+/* ================= 作品 IP ================= */
+export function ipModal(ip) {
+  const edit = !!ip;
+  let color = ip?.color || SWATCHES[(S.lib.ips.length * 3) % SWATCHES.length];
+  const body = h(`<div>
+    <div class="field"><label>作品名称</label><input class="input" data-n value="${esc(ip?.name || '')}" placeholder="例如：鸣潮、原创企划《xxx》" maxlength="40"></div>
+    <div class="field"><label>代表色</label>${swatchHtml(color)}</div>
+    <div class="field"><label>简介 / 世界观</label><textarea class="textarea" data-d rows="6" placeholder="世界观、阵营、时间线……">${esc(ip?.description || '')}</textarea></div>
+    <p class="muted" style="font-size:12.5px;margin:0">作品下可以创建角色（带四视图、表情差分、语音等分区）和精灵（直接放图），还可以放背景图等公共素材。</p>
+  </div>`);
+  colorPicker(body, color, (v) => (color = v));
+  const m = modal({
+    title: edit ? '编辑作品' : '新建作品 IP',
+    body,
+    footer: `${edit ? `<button class="btn danger left" data-del>${icon('trash', 'sm')}删除</button>${ip.coverAssetId ? `<button class="btn left" data-uncover>移除封面</button>` : ''}` : ''}<button class="btn" data-x>取消</button><button class="btn primary" data-ok>${edit ? '保存' : '创建'}</button>`,
+  });
+  $('[data-x]', m.el).onclick = m.close;
+  $('[data-ok]', m.el).onclick = async () => {
+    const payload = { name: $('[data-n]', body).value.trim(), color, description: $('[data-d]', body).value };
+    if (!payload.name) return toast('请输入作品名称', 'err');
+    try {
+      if (edit) {
+        await api(`/ips/${ip.id}`, { method: 'PATCH', body: payload });
+        m.close();
+        toast('已保存');
+        return loadLibrary();
+      }
+      const r = await api('/ips', { method: 'POST', body: payload });
+      m.close();
+      await loadLibrary();
+      setView({ type: 'ip', id: r.id });
+      toast(`已创建作品「${payload.name}」`);
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  $('[data-uncover]', m.el)?.addEventListener('click', async () => {
+    await api(`/ips/${ip.id}`, { method: 'PATCH', body: { coverAssetId: null } });
+    m.close();
+    loadLibrary();
+  });
+  $('[data-del]', m.el)?.addEventListener('click', async () => {
+    if (!(await confirmDialog('删除作品', `删除「${ip.name}」？其中的角色、精灵和素材都会保留，只是不再归属这个作品。`, { ok: '删除', danger: true }))) return;
+    await api(`/ips/${ip.id}`, { method: 'DELETE' });
+    m.close();
+    toast('作品已删除');
+    await loadLibrary();
+    loadItems();
+  });
+}
+
+/* ================= 分类编辑 ================= */
+export function categoryModal(c) {
+  let ic = c?.icon || 'folder';
+  const body = h(`<div>
+    <div class="field"><label>分类名称</label><input class="input" data-n value="${esc(c?.name || '')}" placeholder="例如：Q版、三视图、BGM" maxlength="30"></div>
+    <div class="field"><label>图标</label><div class="chips">${CATEGORY_ICONS.map((i) => `<button class="chip pick" data-ic="${i}" style="width:38px;height:34px;justify-content:center;padding:0">${icon(i, 'sm')}</button>`).join('')}</div></div></div>`);
+  const sync = () => $$('[data-ic]', body).forEach((b) => b.classList.toggle('on', b.dataset.ic === ic));
+  sync();
+  $$('[data-ic]', body).forEach((b) => (b.onclick = () => ((ic = b.dataset.ic), sync())));
+  const m = modal({ title: c ? '编辑分类' : '新建分类', body, footer: `<button class="btn" data-x>取消</button><button class="btn primary" data-ok>${c ? '保存' : '创建'}</button>` });
+  $('[data-x]', m.el).onclick = m.close;
+  const ok = async () => {
+    const name = $('[data-n]', body).value.trim();
+    if (!name) return toast('请输入名称', 'err');
+    try {
+      await api(c ? `/categories/${c.id}` : '/categories', { method: c ? 'PATCH' : 'POST', body: { name, icon: ic } });
+      m.close();
+      loadLibrary();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  $('[data-ok]', m.el).onclick = ok;
+  $('[data-n]', body).onkeydown = (e) => e.key === 'Enter' && ok();
+}
+
+/* ================= 设置 ================= */
+export async function settingsModal(tab = 'general') {
+  const body = h(`<div></div>`);
+  const m = modal({ title: '设置', body, wide: true });
+  const tabs = h(`<div class="tabs"><button data-t="general">通用</button><button data-t="baidu">百度网盘</button><button data-t="account">账号</button></div>`);
+  m.body.before(tabs);
+  const show = async (t) => {
+    tab = t;
+    $$('[data-t]', tabs).forEach((b) => b.classList.toggle('on', b.dataset.t === t));
+    body.innerHTML = '';
+    if (t === 'general') renderGeneral(body);
+    if (t === 'baidu') await renderBaiduTab(body, m);
+    if (t === 'account') renderAccount(body);
+  };
+  $$('[data-t]', tabs).forEach((b) => (b.onclick = () => show(b.dataset.t)));
+  show(tab);
+}
+
+function renderGeneral(el) {
+  const theme = localStorage.getItem('cv-theme') || 'system';
+  const st = S.lib.stats;
+  el.innerHTML = `
+    <div class="setting-row"><div class="t"><b>外观</b><small>深色 / 浅色 / 跟随系统</small></div>
+      <div class="seg">${[['dark', '深色', 'moon'], ['light', '浅色', 'sun'], ['system', '跟随系统', 'settings']].map(([k, n, i]) => `<button data-th="${k}" class="${theme === k ? 'on' : ''}">${icon(i, 'sm')}${n}</button>`).join('')}</div></div>
+    <div class="setting-row"><div class="t"><b>默认存储位置</b><small>上传时默认选中的位置</small></div>
+      <div class="seg">${[['local', '服务器'], ['baidu', '百度网盘']].map(([k, n]) => `<button data-ds="${k}" class="${(S.me.settings.defaultStorage || 'local') === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+    <div class="setting-row"><div class="t"><b>上传时自动命名</b><small>上传到角色 / 精灵 / 作品文件夹时，自动命名为「角色名_分区_01」</small></div>
+      <div class="seg">${[['on', '开启'], ['off', '关闭']].map(([k, n]) => `<button data-anm="${k}" class="${(S.me.settings.autoName !== false) === (k === 'on') ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+    <div class="setting-row"><div class="t"><b>素材统计</b><small>图片 ${st.image} · 音频 ${st.audio} · 视频 ${st.video} · 其他 ${st.other}</small></div>
+      <span class="muted">${st.total} 项 · ${fmtSize(st.bytes)}</span></div>
+    <div class="setting-row"><div class="t"><b>回收站</b><small>${st.trash} 个素材，清空后无法恢复</small></div>
+      <button class="btn danger sm" data-empty ${st.trash ? '' : 'disabled'}>清空回收站</button></div>
+    <div class="setting-row"><div class="t"><b>快捷键</b><small><span class="kbd">/</span> 搜索 · <span class="kbd">空格</span> 预览 · <span class="kbd">Del</span> 删除 · <span class="kbd">Ctrl+A</span> 全选 · <span class="kbd">Ctrl+V</span> 粘贴上传 · <span class="kbd">← →</span> 切换</small></div></div>`;
+  $$('[data-th]', el).forEach((b) => (b.onclick = () => (setTheme(b.dataset.th), renderGeneral(el))));
+  $$('[data-ds]', el).forEach(
+    (b) =>
+      (b.onclick = async () => {
+        if (b.dataset.ds === 'baidu' && !S.baidu.bound) return toast('请先绑定百度网盘', 'err');
+        S.me.settings = await api('/me/settings', { method: 'PATCH', body: { defaultStorage: b.dataset.ds } });
+        renderGeneral(el);
+      }),
+  );
+  $$('[data-anm]', el).forEach(
+    (b) =>
+      (b.onclick = async () => {
+        S.me.settings = await api('/me/settings', { method: 'PATCH', body: { autoName: b.dataset.anm === 'on' } });
+        renderGeneral(el);
+      }),
+  );
+  $('[data-empty]', el).onclick = async () => {
+    if (!(await confirmDialog('清空回收站', `将永久删除 ${st.trash} 个素材及其文件，无法恢复。`, { ok: '清空', danger: true }))) return;
+    const r = await api('/trash/empty', { method: 'POST' });
+    toast(`已清空 ${r.count} 项`);
+    await loadLibrary();
+    loadItems();
+    renderGeneral(el);
+  };
+}
+
+async function renderBaiduTab(el, m) {
+  el.innerHTML = `<div class="muted" style="padding:30px;text-align:center">${icon('loader', 'spin')}</div>`;
+  await loadBaidu();
+  const b = S.baidu;
+  if (!b.enabled) {
+    if (!b.isAdmin) {
+      el.innerHTML = `<div class="notice"><b>管理员尚未配置百度网盘</b><br>请让管理员（第一个注册的账号）在「设置 → 百度网盘」中填写开放平台的 AppKey / SecretKey。</div>`;
+      return;
+    }
+    return renderBaiduAppForm(el, () => renderBaiduTab(el, m), true);
+  }
+  if (!b.bound) {
+    el.innerHTML = `<div class="baidu-card"><div class="ic">${icon('cloud', 'lg')}</div><div class="info"><b>连接你的百度网盘</b><div class="muted" style="font-size:12.5px">授权后可以把素材直接存进网盘，并从网盘导入已有文件</div></div>
+      <button class="btn primary" data-bind>${icon('link', 'sm')}授权绑定</button></div>
+      <div class="notice" style="margin-top:14px">将跳转到百度官方授权页面，授权完成后自动返回。文件会保存在网盘的 <code>${esc(b.root || '/apps/应用名')}/</code> 目录下。<br>
+      若授权失败，请确认开放平台中填写的回调地址为 <code>${esc(b.redirectUri || '')}</code></div>`;
+    $('[data-bind]', el).onclick = async () => {
+      const r = await api('/baidu/authorize').catch((e) => toast(e.message, 'err'));
+      if (r?.url) location.href = r.url;
+    };
+    appendAppCfgRow(el, m, b);
+    return;
+  }
+  const pct = b.total ? Math.min(100, (b.used / b.total) * 100) : 0;
+  el.innerHTML = `<div class="baidu-card"><div class="ic" style="${b.avatar ? `background-image:url(${esc(b.avatar)})` : ''}">${b.avatar ? '' : icon('cloud', 'lg')}</div>
+      <div class="info"><b>${esc(b.name || '已绑定')}</b>
+        <div class="muted" style="font-size:12.5px">${b.total ? `已用 ${fmtSize(b.used)} / ${fmtSize(b.total)}` : b.error || ''}</div>
+        ${b.total ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div></div>
+    <div class="setting-row"><div class="t"><b>从网盘导入</b><small>把网盘里已有的人设图、语音直接加入素材库（不重复占用空间）</small></div>
+      <button class="btn sm" data-import>${icon('download', 'sm')}浏览网盘</button></div>
+    <div class="setting-row"><div class="t"><b>存储目录</b><small>上传的文件位于 <code>${esc(b.root)}/${esc(S.me.username)}/年-月/</code></small></div></div>
+    <div class="setting-row"><div class="t"><b>解除绑定</b><small>解绑后网盘中的素材将无法预览，重新绑定同一账号即可恢复</small></div>
+      <button class="btn danger sm" data-unbind>解除绑定</button></div>`;
+  appendAppCfgRow(el, m, b);
+  $('[data-import]', el).onclick = () => (m.close(), baiduImport());
+  $('[data-unbind]', el).onclick = async () => {
+    if (!(await confirmDialog('解除绑定', '确定解除百度网盘绑定吗？', { ok: '解除', danger: true }))) return;
+    await api('/baidu/unbind', { method: 'POST' });
+    toast('已解除绑定');
+    renderBaiduTab(el, m);
+  };
+}
+
+/** 管理员：在已启用状态下也能修改开放平台参数 */
+function appendAppCfgRow(el, m, b) {
+  if (!b.isAdmin) return;
+  const row = h(`<div class="setting-row"><div class="t"><b>开放平台参数</b><small>修改 AppKey / SecretKey / 应用名称（仅管理员可见）</small></div>
+    <button class="btn sm">${icon('edit', 'sm')}修改</button></div>`);
+  $('button', row).onclick = () => renderBaiduAppForm(el, () => renderBaiduTab(el, m), false);
+  el.append(row);
+}
+
+/** 填写百度网盘开放平台 AppKey / SecretKey 的表单 */
+async function renderBaiduAppForm(el, onDone, first) {
+  el.innerHTML = `<div class="muted" style="padding:30px;text-align:center">${icon('loader', 'spin')}</div>`;
+  let c;
+  try {
+    c = await api('/admin/baidu-config');
+  } catch (e) {
+    el.innerHTML = `<div class="notice">${esc(e.message)}</div>`;
+    return;
+  }
+  el.innerHTML = `
+    ${first ? `<div class="baidu-card" style="margin-bottom:16px"><div class="ic">${icon('cloud', 'lg')}</div><div class="info"><b>接入百度网盘</b>
+      <div class="muted" style="font-size:12.5px">填写百度网盘开放平台的应用信息，保存后即可授权绑定网盘</div></div></div>` : ''}
+    <div class="field"><label>授权回调地址（复制到开放平台应用的「授权回调页」）</label>
+      <div style="display:flex;gap:8px"><input class="input" readonly value="${esc(c.redirectUri)}" data-cb><button class="btn" data-copy>${icon('link', 'sm')}复制</button></div></div>
+    <div class="field"><label>AppKey</label><input class="input" data-ak value="${esc(c.appKey)}" placeholder="开放平台应用详情中的 AppKey" autocomplete="off" spellcheck="false"></div>
+    <div class="field"><label>SecretKey</label><input class="input" data-sk type="password" placeholder="${c.secretKeySet ? `已保存（${esc(c.secretKeyHint)}），留空表示不修改` : '开放平台应用详情中的 SecretKey'}" autocomplete="new-password" spellcheck="false"></div>
+    <div class="field"><label>应用名称</label><input class="input" data-an value="${esc(c.appName)}" placeholder="和开放平台里填写的应用名称一致">
+      <small class="muted" style="font-size:12px">上传的文件会保存在网盘的 <code>/apps/应用名称/</code> 目录下</small></div>
+    <div class="notice" style="margin-bottom:14px">获取方式：打开 <b>pan.baidu.com/union</b> → 控制台 → 创建应用（类型选「软件」）→ 在应用详情里查看 AppKey、SecretKey，并把上面的回调地址填到「授权回调页」。</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      ${first ? '' : '<button class="btn" data-cancel>取消</button>'}
+      <button class="btn primary" data-save>${icon('check', 'sm')}保存</button></div>`;
+  $('[data-copy]', el).onclick = () => {
+    const inp = $('[data-cb]', el);
+    (navigator.clipboard?.writeText(inp.value) || Promise.reject()).then(
+      () => toast('已复制回调地址'),
+      () => (inp.select(), document.execCommand('copy'), toast('已复制回调地址')),
+    );
+  };
+  $('[data-cancel]', el)?.addEventListener('click', onDone);
+  $('[data-save]', el).onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api('/admin/baidu-config', {
+        method: 'PUT',
+        body: { appKey: $('[data-ak]', el).value, secretKey: $('[data-sk]', el).value, appName: $('[data-an]', el).value },
+      });
+      toast('已保存，现在可以授权绑定网盘了');
+      onDone();
+    } catch (err) {
+      toast(err.message, 'err');
+      btn.disabled = false;
+    }
+  };
+}
+
+function renderAccount(el) {
+  el.innerHTML = `<div class="setting-row"><div class="t"><b>${esc(S.me.username)}</b><small>在任意设备打开本站并登录即可同步素材库</small></div>
+      <button class="btn sm" data-logout>${icon('logout', 'sm')}退出登录</button></div>
+    <div style="margin-top:14px;max-width:360px">
+      <div class="field"><label>原密码</label><input class="input" type="password" data-o autocomplete="current-password"></div>
+      <div class="field"><label>新密码</label><input class="input" type="password" data-p autocomplete="new-password"></div>
+      <button class="btn" data-pw>修改密码</button></div>`;
+  $('[data-logout]', el).onclick = async () => {
+    await api('/auth/logout', { method: 'POST' });
+    location.reload();
+  };
+  $('[data-pw]', el).onclick = async () => {
+    try {
+      await api('/me/password', { method: 'POST', body: { oldPassword: $('[data-o]', el).value, newPassword: $('[data-p]', el).value } });
+      toast('密码已修改');
+      $('[data-o]', el).value = $('[data-p]', el).value = '';
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+}
+
+/* ================= 百度网盘导入 ================= */
+export function baiduImport(startDir = '/') {
+  const picked = new Map();
+  let items = [];
+  const body = h(`<div><div class="bd-crumbs"></div><div class="bd-list"></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px">
+      <div class="field"><label>关联角色</label><select class="select" data-ch><option value="">不关联</option>${S.lib.characters.map((c) => `<option value="${c.id}" ${S.view.type === 'character' && S.view.id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>分类</label><select class="select" data-ca><option value="">不分类</option>${S.lib.categories.map((c) => `<option value="${c.id}" ${S.view.type === 'category' && S.view.id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div></div></div>`);
+  const m = modal({ title: '从百度网盘导入', body, wide: true, footer: `<span class="muted left" data-cnt style="align-self:center;font-size:13px"></span><button class="btn" data-all>全选本页文件</button><button class="btn primary" data-go>导入</button>` });
+  const cnt = () => ($('[data-cnt]', m.el).textContent = picked.size ? `已选 ${picked.size} 个文件` : '');
+  const go = async (dir) => {
+    $('.bd-list', body).innerHTML = `<div class="muted" style="padding:40px;text-align:center">${icon('loader', 'spin')} 正在读取…</div>`;
+    const parts = dir.split('/').filter(Boolean);
+    $('.bd-crumbs', body).innerHTML = `<button data-d="/">${icon('cloud', 'sm')} 网盘</button>` + parts.map((p, i) => `${icon('right', 'sm')}<button data-d="/${parts.slice(0, i + 1).map(esc).join('/')}">${esc(p)}</button>`).join('');
+    $$('[data-d]', body).forEach((b) => (b.onclick = () => go(b.dataset.d)));
+    try {
+      items = (await api('/baidu/list?dir=' + encodeURIComponent(dir))).items;
+    } catch (e) {
+      $('.bd-list', body).innerHTML = `<div class="muted" style="padding:40px;text-align:center">${esc(e.message)}</div>`;
+      return;
+    }
+    items.sort((a, b) => b.isdir - a.isdir);
+    $('.bd-list', body).innerHTML = items.length
+      ? items.map((f, i) => `<label class="bd-item" data-i="${i}">
+          ${f.isdir ? '' : `<input type="checkbox" ${picked.has(f.fsid) ? 'checked' : ''}>`}
+          <span class="th" style="${f.thumb ? `background-image:url(${esc(f.thumb)})` : ''}">${f.thumb ? '' : icon(f.isdir ? 'folder' : f.category === 2 ? 'music' : f.category === 3 ? 'image' : 'file', 'sm')}</span>
+          <span class="nm">${esc(f.name)}</span><span class="sz">${f.isdir ? '' : fmtSize(f.size)}</span>${f.isdir ? icon('right', 'sm') : ''}</label>`).join('')
+      : '<div class="muted" style="padding:40px;text-align:center">空文件夹</div>';
+    $$('.bd-item', body).forEach((row) => {
+      const f = items[row.dataset.i];
+      if (f.isdir) row.onclick = (e) => (e.preventDefault(), go(f.path));
+      else
+        $('input', row).onchange = (e) => {
+          e.target.checked ? picked.set(f.fsid, f) : picked.delete(f.fsid);
+          cnt();
+        };
+    });
+  };
+  $('[data-all]', m.el).onclick = () => {
+    items.filter((f) => !f.isdir).forEach((f) => picked.set(f.fsid, f));
+    $$('.bd-item input', body).forEach((i) => (i.checked = true));
+    cnt();
+  };
+  $('[data-go]', m.el).onclick = async (e) => {
+    if (!picked.size) return toast('请先勾选要导入的文件', 'err');
+    e.target.disabled = true;
+    e.target.innerHTML = `${icon('loader', 'sm spin')}导入中…`;
+    try {
+      const ch = $('[data-ch]', body).value;
+      const r = await api('/baidu/import', { method: 'POST', body: { items: [...picked.values()], characterIds: ch ? [Number(ch)] : [], categoryId: $('[data-ca]', body).value || null } });
+      m.close();
+      toast(`导入 ${r.created} 项${r.skipped ? `，跳过 ${r.skipped} 项已存在` : ''}`);
+      await loadLibrary();
+      loadItems();
+    } catch (err) {
+      toast(err.message, 'err');
+      e.target.disabled = false;
+      e.target.textContent = '导入';
+    }
+  };
+  go(startDir);
+}
+
+/* ================= 大图浏览 ================= */
+export function lightbox(list, index) {
+  if (!list.length) return;
+  let i = Math.max(0, index);
+  const el = h(`<div class="lightbox"><div class="lb-top"><b></b>
+      <a class="icon-btn" data-dl title="下载">${icon('download')}</a>
+      <button class="icon-btn" data-close title="关闭 (Esc)">${icon('x')}</button></div>
+    <div class="lb-stage"></div><div class="lb-count"></div></div>`);
+  const stage = $('.lb-stage', el);
+  const show = () => {
+    const a = list[i];
+    $('b', el).textContent = a.name;
+    $('[data-dl]', el).href = fileUrl(a, true);
+    $('.lb-count', el).textContent = list.length > 1 ? `${i + 1} / ${list.length}${a.width ? ` · ${a.width}×${a.height}` : ''}` : a.width ? `${a.width}×${a.height}` : '';
+    if (a.kind === 'video') stage.innerHTML = `<video src="${fileUrl(a)}" controls autoplay style="max-width:94vw;max-height:100%"></video>`;
+    else {
+      // 先显示缩略图，原图加载后替换
+      stage.innerHTML = `<img src="${a.hasThumb ? `/api/assets/${a.id}/thumb?v=${a.updatedAt}` : fileUrl(a)}" alt="">`;
+      const img = $('img', stage);
+      const full = new Image();
+      full.onload = () => img.isConnected && list[i] === a && (img.src = full.src);
+      full.src = fileUrl(a);
+      img.onclick = () => img.classList.toggle('zoom');
+    }
+    if (list.length > 1) {
+      stage.insertAdjacentHTML('beforeend', `<button class="lb-nav prev">${icon('left')}</button><button class="lb-nav next">${icon('right')}</button>`);
+      $('.prev', stage).onclick = () => nav(-1);
+      $('.next', stage).onclick = () => nav(1);
+    }
+  };
+  const nav = (d) => {
+    i = (i + d + list.length) % list.length;
+    show();
+  };
+  const close = () => {
+    el.remove();
+    document.removeEventListener('keydown', key);
+  };
+  const key = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape' || e.key === ' ') (e.preventDefault(), close());
+    if (e.key === 'ArrowLeft') nav(-1);
+    if (e.key === 'ArrowRight') nav(1);
+  };
+  document.addEventListener('keydown', key);
+  $('[data-close]', el).onclick = close;
+  stage.addEventListener('click', (e) => e.target === stage && close());
+  document.body.append(el);
+  show();
+}

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:" />
+  <title>CharaVault · 连接服务器</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: "Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+      color: #ecedf2; display: grid; place-items: center; -webkit-font-smoothing: antialiased;
+      background:
+        radial-gradient(900px 500px at 15% 10%, rgba(139, 108, 255, .22), transparent 60%),
+        radial-gradient(700px 500px at 90% 90%, rgba(255, 122, 182, .16), transparent 60%),
+        #0d0e12;
+    }
+    .card { width: min(440px, calc(100vw - 32px)); padding: 36px 32px 28px; border-radius: 22px; background: rgba(21, 22, 28, .86); border: 1px solid rgba(255,255,255,.07); box-shadow: 0 10px 40px rgba(0,0,0,.45); }
+    .logo { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; background: linear-gradient(135deg, #8b6cff, #c06cff 50%, #ff7ab6); box-shadow: 0 8px 24px -8px rgba(160,100,255,.8); }
+    .logo svg { width: 26px; height: 26px; stroke: #fff; stroke-width: 2.4; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    h1 { margin: 18px 0 4px; font-size: 22px; letter-spacing: -.02em; }
+    p { margin: 0 0 22px; color: #7d8190; font-size: 13.5px; line-height: 1.6; }
+    label { display: block; font-size: 12.5px; color: #7d8190; margin-bottom: 6px; }
+    input { width: 100%; height: 42px; padding: 0 14px; border-radius: 11px; border: 1px solid rgba(255,255,255,.08); background: #121318; color: inherit; font: inherit; outline: none; }
+    input:focus { border-color: #8b6cff; box-shadow: 0 0 0 3px rgba(139,108,255,.2); }
+    button { width: 100%; height: 42px; margin-top: 14px; border: 0; border-radius: 11px; color: #fff; font: inherit; font-weight: 600; cursor: pointer; background: linear-gradient(135deg, #8b6cff, #c06cff 50%, #ff7ab6); }
+    button:disabled { opacity: .6; cursor: default; }
+    .err { color: #ff5d6c; font-size: 13px; min-height: 20px; margin-top: 10px; }
+    .tip { margin-top: 18px; padding: 12px 14px; border-radius: 12px; background: #121318; color: #b4b7c3; font-size: 12.5px; line-height: 1.7; }
+  </style>
+</head>
+<body>
+  <form class="card" id="f">
+    <div class="logo"><svg viewBox="0 0 24 24"><path d="M6 18.2 12 5.7l6 12.5M8.6 13.2h6.8"/></svg></div>
+    <h1>连接到你的素材库</h1>
+    <p>输入部署了 CharaVault 的服务器地址，之后会自动记住。</p>
+    <label for="u">服务器地址</label>
+    <input id="u" placeholder="例如 https://vault.example.com" autocomplete="url" spellcheck="false" autofocus />
+    <div class="err" id="e"></div>
+    <button id="b">连接</button>
+    <div class="tip">登录后，可以把图片直接从窗口拖到聊天软件、Photoshop 或文件夹里使用；选中图片按 <b>Ctrl+C</b> 即可复制。</div>
+  </form>
+  <script>
+    const q = new URLSearchParams(location.search);
+    const u = document.getElementById('u');
+    const e = document.getElementById('e');
+    const b = document.getElementById('b');
+    u.value = q.get('server') || '';
+    e.textContent = q.get('error') || '';
+    document.getElementById('f').onsubmit = async (ev) => {
+      ev.preventDefault();
+      b.disabled = true;
+      b.textContent = '正在连接…';
+      e.textContent = '';
+      const r = await window.cvSetup.connect(u.value);
+      if (!r.ok) {
+        e.textContent = r.error;
+        b.disabled = false;
+        b.textContent = '连接';
+      }
+    };
+  </script>
+</body>
+</html>
