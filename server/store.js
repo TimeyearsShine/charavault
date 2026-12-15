@@ -73,6 +73,15 @@ function resolveSection(meta, kind) {
   return 'other';
 }
 
+/** 皮肤必须属于该用户；传了角色时还必须属于这个角色 */
+export function validSkin(userId, skinId, characterId) {
+  if (!skinId || skinId === 'base') return null;
+  const s = db.prepare('SELECT id, character_id FROM skins WHERE id = ? AND user_id = ?').get(Number(skinId), userId);
+  if (!s || (characterId && s.character_id !== Number(characterId))) return null;
+  return s.id;
+}
+const metaSkin = (userId, meta) => validSkin(userId, meta.skinId, Number(meta.characterIds?.[0]) || null);
+
 const placementSection = (meta, kind) => (meta.section === 'auto' || meta.section === undefined ? resolveSection(meta, kind) : validSection(meta.section));
 
 const cleanPart = (s) => String(s).replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 40) || '未命名';
@@ -86,7 +95,11 @@ export function autoName(userId, meta, section, ext) {
   const charId = Number(meta.characterIds?.[0]) || null;
   const ch = charId ? db.prepare('SELECT name, kind FROM characters WHERE id = ? AND user_id = ?').get(charId, userId) : null;
   let prefix;
-  if (ch) prefix = ch.kind === 'sprite' ? cleanPart(ch.name) : `${cleanPart(ch.name)}_${ALL_SECTIONS[section] || '其他'}`;
+  if (ch) {
+    // 皮肤：角色名_皮肤名_分区_01；原皮保持 角色名_分区_01
+    const skin = metaSkin(userId, meta) && db.prepare('SELECT name FROM skins WHERE id = ?').get(metaSkin(userId, meta));
+    prefix = ch.kind === 'sprite' ? cleanPart(ch.name) : `${cleanPart(ch.name)}${skin ? '_' + cleanPart(skin.name) : ''}_${ALL_SECTIONS[section] || '其他'}`;
+  }
   else if (meta.ipId) {
     const ip = db.prepare('SELECT name FROM ips WHERE id = ? AND user_id = ?').get(Number(meta.ipId), userId);
     if (!ip) return null;
@@ -104,10 +117,11 @@ export function autoName(userId, meta, section, ext) {
 
 /** 把素材的分区 / 作品 IP 写入（新建后调用） */
 function setPlacement(userId, id, meta, kind) {
-  db.prepare('UPDATE assets SET section = ?, ip_id = ? WHERE id = ?').run(
+  db.prepare('UPDATE assets SET section = ?, ip_id = ?, skin_id = ? WHERE id = ?').run(
     placementSection(meta, kind),
     // 角色 / 精灵文件夹里的素材通过角色归属作品，不再算作品的公共素材
     meta.characterIds?.length ? null : validIp(userId, meta.ipId),
+    metaSkin(userId, meta),
     id,
   );
 }
@@ -143,7 +157,7 @@ export async function createFromUpload(user, file, thumbFile, meta) {
       const placed = getRaw(user.id, id);
       const r = await baidu.upload(
         user.id, file.path,
-        newRemotePath(user, id, name, { characterId: Number(meta.characterIds?.[0]) || null, ipId: placed.ip_id, section: placed.section }),
+        newRemotePath(user, id, name, { characterId: Number(meta.characterIds?.[0]) || null, ipId: placed.ip_id, section: placed.section, skinId: placed.skin_id }),
       );
       db.prepare("UPDATE assets SET storage_path = ?, baidu_fsid = ?, status = 'ready' WHERE id = ?").run(r.path, r.fsid, id);
       await rmQuiet(file.path);
@@ -195,7 +209,7 @@ export async function moveStorage(user, id, to) {
   const a = getRaw(user.id, id);
   if (!a || a.storage === to) return getAsset(user.id, id);
   if (to === 'baidu') {
-    const r = await baidu.upload(user.id, localAbs(a.storage_path), newRemotePath(user, id, a.name, { characterId: firstChar(id), ipId: a.ip_id, section: a.section }));
+    const r = await baidu.upload(user.id, localAbs(a.storage_path), newRemotePath(user, id, a.name, { characterId: firstChar(id), ipId: a.ip_id, section: a.section, skinId: a.skin_id }));
     db.prepare("UPDATE assets SET storage = 'baidu', storage_path = ?, baidu_fsid = ?, updated_at = ? WHERE id = ?").run(r.path, r.fsid, now(), id);
     await rmQuiet(localAbs(a.storage_path));
   } else {

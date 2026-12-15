@@ -163,7 +163,14 @@ api.get('/library', (req, res) => {
     .prepare('SELECT COUNT(*) n FROM assets a WHERE user_id = ? AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM asset_characters ac WHERE ac.asset_id = a.id)')
     .get(uid).n;
   for (const k in stats) stats[k] = Number(stats[k] || 0);
-  res.json({ ips, characters, categories, tags, stats });
+  const skins = db
+    .prepare(
+      `SELECT s.*, (SELECT COUNT(*) FROM assets a WHERE a.skin_id = s.id AND a.deleted_at IS NULL) AS count
+       FROM skins s WHERE s.user_id = ? ORDER BY s.sort, s.id`,
+    )
+    .all(uid)
+    .map((s) => ({ id: s.id, characterId: s.character_id, name: s.name, count: s.count }));
+  res.json({ ips, characters, skins, categories, tags, stats });
 });
 
 /* ---------------- 作品 IP ---------------- */
@@ -207,6 +214,43 @@ api.delete('/ips/:id', (req, res) => {
   });
   broadcast(uid, 'library');
   broadcast(uid, 'assets');
+  res.json({ ok: true });
+});
+
+/* ---------------- 皮肤（角色下的分支） ---------------- */
+api.post('/skins', (req, res) => {
+  const { characterId, name } = req.body || {};
+  const ch = db.prepare('SELECT id FROM characters WHERE id = ? AND user_id = ?').get(Number(characterId), req.user.id);
+  if (!ch) return bad(res, '角色不存在', 404);
+  const n = String(name || '').trim().slice(0, 40);
+  if (!n) return bad(res, '请输入皮肤名称');
+  if (n === '原皮') return bad(res, '「原皮」是默认分支，换个名字吧');
+  const sort = db.prepare('SELECT COALESCE(MAX(sort),0)+1 s FROM skins WHERE character_id = ?').get(ch.id).s;
+  const id = Number(db.prepare('INSERT INTO skins (user_id, character_id, name, sort, created_at) VALUES (?, ?, ?, ?, ?)').run(req.user.id, ch.id, n, sort, now()).lastInsertRowid);
+  broadcast(req.user.id, 'library');
+  res.json({ id });
+});
+
+api.patch('/skins/:id', (req, res) => {
+  const s = db.prepare('SELECT * FROM skins WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+  if (!s) return bad(res, '皮肤不存在', 404);
+  const n = String(req.body?.name ?? s.name).trim().slice(0, 40) || s.name;
+  if (n === '原皮') return bad(res, '「原皮」是默认分支，换个名字吧');
+  db.prepare('UPDATE skins SET name = ?, sort = ? WHERE id = ?').run(n, req.body?.sort ?? s.sort, s.id);
+  broadcast(req.user.id, 'library');
+  res.json({ ok: true });
+});
+
+/** 删除皮肤：其中的素材回到原皮，不会被删除 */
+api.delete('/skins/:id', (req, res) => {
+  const s = db.prepare('SELECT * FROM skins WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+  if (!s) return bad(res, '皮肤不存在', 404);
+  tx(() => {
+    db.prepare('UPDATE assets SET skin_id = NULL WHERE skin_id = ?').run(s.id);
+    db.prepare('DELETE FROM skins WHERE id = ?').run(s.id);
+  });
+  broadcast(req.user.id, 'library');
+  broadcast(req.user.id, 'assets');
   res.json({ ok: true });
 });
 
@@ -360,6 +404,7 @@ api.patch('/assets/:id', (req, res) => {
     );
     if (b.section !== undefined) db.prepare('UPDATE assets SET section = ? WHERE id = ?').run(store.validSection(b.section), id);
     if (b.ipId !== undefined) db.prepare('UPDATE assets SET ip_id = ? WHERE id = ?').run(store.validIp(req.user.id, b.ipId), id);
+    if (b.skinId !== undefined) db.prepare('UPDATE assets SET skin_id = ? WHERE id = ?').run(store.validSkin(req.user.id, b.skinId), id);
     if (Array.isArray(b.tags)) store.setTags(req.user.id, id, b.tags);
     if (Array.isArray(b.characterIds)) store.setCharacters(req.user.id, id, b.characterIds);
     store.cleanupTags(req.user.id);
@@ -396,6 +441,7 @@ api.post(
             if (value?.characterId) store.addCharacters(uid, id, [value.characterId]);
             if (value?.ipId !== undefined) db.prepare('UPDATE assets SET ip_id = ? WHERE id = ?').run(store.validIp(uid, value.ipId), id);
             if (value?.section !== undefined) db.prepare('UPDATE assets SET section = ?, updated_at = ? WHERE id = ?').run(store.validSection(value.section), now(), id);
+            if (value?.skinId !== undefined) db.prepare('UPDATE assets SET skin_id = ? WHERE id = ?').run(store.validSkin(uid, value.skinId, value.characterId), id);
           }
         }
         store.cleanupTags(uid);
@@ -509,10 +555,10 @@ api.get(
 api.post(
   '/baidu/import',
   h(async (req, res) => {
-    const { items = [], categoryId, characterIds = [], tags = [], section, ipId } = req.body || {};
+    const { items = [], categoryId, characterIds = [], tags = [], section, ipId, skinId } = req.body || {};
     let created = 0;
     for (const it of items.filter((i) => !i.isdir)) {
-      if (await store.createFromBaidu(req.user, it, { categoryId, characterIds, tags, section: section || 'auto', ipId })) created++;
+      if (await store.createFromBaidu(req.user, it, { categoryId, characterIds, tags, section: section || 'auto', ipId, skinId })) created++;
     }
     broadcast(req.user.id, 'assets');
     broadcast(req.user.id, 'library');

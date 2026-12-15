@@ -31,13 +31,15 @@ export const newLocalRel = (userId, ext) =>
 
 /**
  * 网盘目录按 作品IP / 角色 / 分区 组织，例如：
- * /apps/应用名/用户名/鸣潮/爱弥斯/表情差分/12_开心.png
+ * /apps/应用名/用户名/鸣潮/爱弥斯/原皮/表情差分/12_开心.png
  */
-export function newRemotePath(user, id, name, { characterId, ipId, section } = {}) {
+export function newRemotePath(user, id, name, { characterId, ipId, section, skinId } = {}) {
   const ch = characterId ? db.prepare('SELECT name, ip_id, kind FROM characters WHERE id = ?').get(characterId) : null;
   const ipRow = db.prepare('SELECT name FROM ips WHERE id = ?').get(ch?.ip_id || ipId || 0);
   const parts = [baidu.remoteRoot(), safeName(user.username), safeName(ipRow?.name || '未归属')];
   if (ch) parts.push(safeName(ch.name));
+  const skin = skinId ? db.prepare('SELECT name FROM skins WHERE id = ?').get(skinId) : null;
+  if (ch && ch.kind !== 'sprite') parts.push(safeName(skin?.name || '原皮'));
   if (ch?.kind !== 'sprite') parts.push(safeName(ALL_SECTIONS[section] || '其他'));
   return `${parts.join('/')}/${id}_${safeName(name)}`;
 }
@@ -64,7 +66,7 @@ export function serialize(r) {
     width: r.width, height: r.height, duration: r.duration, color: r.color,
     storage: r.storage, hasThumb: !!r.has_thumb, categoryId: r.category_id,
     note: r.note, rating: r.rating, favorite: !!r.favorite, status: r.status,
-    section: r.section || null, ipId: r.ip_id || null, originalName: r.original_name || null,
+    section: r.section || null, ipId: r.ip_id || null, originalName: r.original_name || null, skinId: r.skin_id || null,
     createdAt: r.created_at, updatedAt: r.updated_at, deletedAt: r.deleted_at,
     characterIds: r.char_ids ? String(r.char_ids).split(',').map(Number) : [],
     tags: r.tag_names ? String(r.tag_names).split('\u001f') : [],
@@ -95,6 +97,8 @@ export function listAssets(userId, q) {
   else if (q.character) add('EXISTS (SELECT 1 FROM asset_characters ac WHERE ac.asset_id = a.id AND ac.character_id = ?)', Number(q.character));
   if (q.ip) add('a.ip_id = ?', Number(q.ip));
   if (q.section) add('a.section = ?', q.section);
+  if (q.skin === 'base') add('a.skin_id IS NULL');
+  else if (q.skin) add('a.skin_id = ?', Number(q.skin));
   if (q.tag) add('EXISTS (SELECT 1 FROM asset_tags at JOIN tags t ON t.id = at.tag_id WHERE at.asset_id = a.id AND t.name = ?)', q.tag);
   if (q.q) {
     const like = `%${q.q.replace(/[%_!]/g, (m) => '!' + m)}%`;

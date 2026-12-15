@@ -1,7 +1,7 @@
 import {
   icon, $, $$, esc, h, api, toast, modal, confirmDialog, fmtSize, uploadXHR, analyzeFile, fileUrl, CATEGORY_ICONS, SWATCHES, CHAR_SECTIONS, IP_SECTIONS,
 } from './lib.js';
-import { S, charById, ipById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView } from './app.js';
+import { S, charById, ipById, skinById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView } from './app.js';
 
 /* ================= 上传 ================= */
 const AUTO_CAT = { audio: ['语音', '音频', '配音'], image: [], video: ['视频'] };
@@ -12,7 +12,8 @@ const autoNameOn = () => S.me.settings?.autoName !== false;
 function namePreview(preset, section) {
   const c = charById(preset?.characterIds?.[0]);
   const secName = (k) => [...CHAR_SECTIONS, ...IP_SECTIONS].find(([x]) => x === k)?.[1] || '其他';
-  if (c) return c.kind === 'sprite' ? `${c.name}_01` : `${c.name}_${section === 'auto' ? '分区' : secName(section)}_01`;
+  const skin = preset?.skinId ? skinById(preset.skinId)?.name : '';
+  if (c) return c.kind === 'sprite' ? `${c.name}_01` : `${c.name}${skin ? '_' + skin : ''}_${section === 'auto' ? '分区' : secName(section)}_01`;
   if (preset?.ipId) return `${ipById(preset.ipId)?.name}_${secName(section)}_01`;
   return null;
 }
@@ -22,7 +23,7 @@ export function quickUpload(files, preset) {
   if (!files.length) return;
   if (!preset) return openUpload(files);
   const storage = defaultStorage();
-  for (const f of files) enqueue(f, { storage, characterIds: preset.characterIds, catVal: 'auto', tags: [], section: preset.section, ipId: preset.ipId, autoName: autoNameOn() });
+  for (const f of files) enqueue(f, { storage, characterIds: preset.characterIds, catVal: 'auto', tags: [], section: preset.section, ipId: preset.ipId, skinId: preset.skinId, autoName: autoNameOn() });
   toast(`正在上传 ${files.length} 个文件到「${preset.label}」${storage === 'baidu' ? '（百度网盘）' : ''}`, 'info');
 }
 
@@ -44,7 +45,7 @@ export function openUpload(files, preset) {
       <button class="store-opt" data-store="local"><span class="ic">${icon('server')}</span><span><b>服务器</b><small>速度快，占用服务器空间</small></span></button>
       <button class="store-opt baidu" data-store="baidu" ${S.baidu.bound ? '' : 'disabled'}><span class="ic">${icon('cloud')}</span><span><b>百度网盘</b><small>${S.baidu.bound ? '直传网盘，节省服务器空间' : S.baidu.enabled ? '尚未绑定，可在设置中绑定' : '服务器未配置网盘'}</small></span></button>
     </div></div>
-    ${secList ? `<div class="field"><label>放入「${esc(preset.label.split(' · ')[0])}」的分区</label><div class="chips" data-secs>
+    ${secList ? `<div class="field"><label>放入「${esc(preset.label)}」的分区</label><div class="chips" data-secs>
       ${presetChar ? `<button class="chip pick" data-s="auto">${icon('sparkle', 'sm')}自动（语音 → 语音，其余 → 其他）</button>` : ''}
       ${secList.map(([k, n, ic]) => `<button class="chip pick" data-s="${k}">${icon(ic, 'sm')}${n}</button>`).join('')}</div></div>` : ''}
     ${preset ? `<label class="check-row"><input type="checkbox" data-an ${autoNameOn() ? 'checked' : ''}><span>自动命名为 <code data-np></code>、<code>…02</code> 依次编号<small class="muted">（原文件名会保留在详情里）</small></span></label>` : ''}
@@ -88,7 +89,7 @@ export function openUpload(files, preset) {
   syncSec();
   $$('[data-secs] [data-s]', body).forEach((b) => (b.onclick = () => ((section = b.dataset.s), syncSec())));
 
-  const m = modal({ title: preset ? `上传到「${preset.label.split(' · ')[0]}」` : '上传素材', body, footer: `<button class="btn" data-x>取消</button><button class="btn primary" data-go>${icon('upload')}开始上传</button>` });
+  const m = modal({ title: preset ? `上传到「${preset.label}」` : '上传素材', body, footer: `<button class="btn" data-x>取消</button><button class="btn primary" data-go>${icon('upload')}开始上传</button>` });
   $('[data-x]', m.el).onclick = m.close;
   $('[data-go]', m.el).onclick = () => {
     const catVal = $('[data-cat]', body).value;
@@ -104,7 +105,7 @@ export function openUpload(files, preset) {
       S.me.settings = { ...S.me.settings, autoName };
       api('/me/settings', { method: 'PATCH', body: { autoName } }).catch(() => {});
     }
-    for (const f of files) enqueue(f, { storage, characterIds: [...chars], catVal, tags, section: secList ? section : preset?.section, ipId: preset?.ipId, autoName });
+    for (const f of files) enqueue(f, { storage, characterIds: [...chars], catVal, tags, section: secList ? section : preset?.section, ipId: preset?.ipId, skinId: preset?.skinId, autoName });
   };
 }
 
@@ -154,7 +155,7 @@ async function runJob(job) {
     const form = new FormData();
     form.append('meta', JSON.stringify({
       ...meta, storage: job.opts.storage, characterIds: job.opts.characterIds, categoryId: pickCategory(job.file, job.opts.catVal), tags: job.opts.tags,
-      section: job.opts.section, ipId: job.opts.ipId, autoName: job.opts.autoName,
+      section: job.opts.section, ipId: job.opts.ipId, skinId: job.opts.skinId, autoName: job.opts.autoName,
     }));
     if (thumb) form.append('thumb', thumb, 'thumb.webp');
     form.append('file', job.file, job.file.name);

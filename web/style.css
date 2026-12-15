@@ -616,3 +616,29 @@ svg.i.lg { width: 22px; height: 22px; }
   .uploads { left: 10px; right: 10px; width: auto; bottom: 10px; }
   .store-pick { grid-template-columns: 1fr; }
 }
+
+/* ---- 皮肤分支 ---- */
+.skin-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0 20px; }
+.skin-tab {
+  position: relative; display: flex; align-items: center; gap: 9px; height: 46px; padding: 0 12px 0 5px; border-radius: 13px;
+  background: var(--panel); border: 1px solid var(--border); color: var(--text-2); transition: border-color .15s, background .15s, color .15s;
+}
+.skin-tab:hover { border-color: var(--border-2); color: var(--text); }
+.skin-tab.on { border-color: var(--accent); background: var(--active); color: var(--text); box-shadow: 0 0 0 1px var(--accent); }
+.skin-tab.drop-target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.skin-tab .st-thumb { width: 34px; height: 34px; border-radius: 9px; background: var(--elev-2) center 15% / cover no-repeat; display: grid; place-items: center; color: var(--muted); flex: none; }
+.skin-tab .st-name { font-size: 13.5px; font-weight: 500; white-space: nowrap; }
+.skin-tab .st-n { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.skin-tab .more { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); margin-right: -6px; opacity: 0; }
+.skin-tab:hover .more { opacity: 1; }
+.skin-tab .more:hover { background: var(--hover); color: var(--text); }
+.skin-tab.add { border-style: dashed; background: transparent; color: var(--muted); padding: 0 14px; }
+.skin-tab.add:hover { color: var(--accent); border-color: var(--accent); }
+.nav-item.parent-on { color: var(--text); }
+.skin-branch { position: relative; }
+.skin-branch::before { content: ""; position: absolute; left: 41px; top: 0; bottom: 10px; width: 1px; background: var(--border-2); }
+.nav-item.skin-item { padding-left: 52px; height: 28px; font-size: 12.5px; }
+.nav-item.skin-item.on::before { left: -10px; }
+.skin-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c); opacity: .55; flex: none; }
+.nav-item.skin-item.on .skin-dot { opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 30%, transparent); }
+.sec-row.cur { background: var(--active); color: var(--text); }

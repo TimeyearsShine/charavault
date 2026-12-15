@@ -8,7 +8,7 @@ import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settin
 export const S = {
   me: null,
   cfg: {},
-  lib: { ips: [], characters: [], categories: [], tags: [], stats: {} },
+  lib: { ips: [], characters: [], skins: [], categories: [], tags: [], stats: {} },
   collapsed: new Set(JSON.parse(localStorage.getItem('cv-collapsed') || '[]')),
   baidu: { enabled: false, bound: false },
   view: JSON.parse(sessionStorage.getItem('cv-view') || '{"type":"all"}'),
@@ -51,10 +51,19 @@ const itemById = (id) => S.items.find((a) => a.id === id);
 /** 当前是否在“文件夹”视图（角色 / 精灵 / 作品），这些视图一次性加载全部素材 */
 const isFolderView = () => ['character', 'ip'].includes(S.view.type);
 const curChar = () => (S.view.type === 'character' ? charById(S.view.id) : null);
+export const skinsOf = (charId) => S.lib.skins.filter((k) => k.characterId === charId);
+export const skinById = (id) => S.lib.skins.find((k) => k.id === id);
+/** 当前角色页选中的皮肤：'base' = 原皮，否则为皮肤 id */
+const curSkin = () => (S.view.type === 'character' && S.view.skin && S.view.skin !== 'base' && skinById(S.view.skin) ? S.view.skin : 'base');
+const skinName = (sk) => (sk === 'base' || !sk ? '原皮' : skinById(sk)?.name || '原皮');
 /** 当前视图对应的上传预设：上传后自动放进这个文件夹 */
 export function viewPreset(section) {
   const c = curChar();
-  if (c) return { characterIds: [c.id], ipId: null, section: c.kind === 'sprite' ? undefined : section || 'auto', label: c.name + (section ? ` · ${SECTION_NAME[section]}` : '') };
+  if (c) {
+    const sk = c.kind === 'sprite' ? 'base' : curSkin();
+    const who = c.name + (sk !== 'base' ? ` · ${skinName(sk)}` : '');
+    return { characterIds: [c.id], ipId: null, skinId: sk === 'base' ? null : sk, section: c.kind === 'sprite' ? undefined : section || 'auto', label: who + (section ? ` · ${SECTION_NAME[section]}` : '') };
+  }
   if (S.view.type === 'ip') return { characterIds: [], ipId: S.view.id, section: section || 'other', label: (ipById(S.view.id)?.name || '') + ` · ${SECTION_NAME[section || 'other']}` };
   return null;
 }
@@ -230,6 +239,16 @@ function setOnline(v) {
   $('.sync-dot')?.classList.toggle('on', v);
 }
 
+export function setSkin(sk) {
+  S.view = { ...S.view, skin: sk };
+  S.sel.clear();
+  sessionStorage.setItem('cv-view', JSON.stringify(S.view));
+  renderSide();
+  renderGrid();
+  renderInspector();
+  renderBatch();
+}
+
 export function setView(v, load = true) {
   S.view = v;
   S.sel.clear();
@@ -262,10 +281,19 @@ function navItem({ type, id, label, ico, count, drop, more, avatar, cls = '', ca
 }
 
 function charNav(c, cls) {
-  return navItem({
+  const skins = c.kind === 'sprite' ? [] : skinsOf(c.id);
+  const here = S.view.type === 'character' && S.view.id === c.id;
+  const item = navItem({
     type: 'character', id: c.id, label: c.name, count: c.count, drop: `character:${c.id}`, more: `char:${c.id}`, cls,
     avatar: c.kind === 'sprite' ? `<span class="avatar sprite" style="background:${c.coverAssetId ? `url(/api/assets/${c.coverAssetId}/thumb) center/cover` : c.color};--c:${c.color}">${c.coverAssetId ? '' : icon('paw', 'sm')}</span>` : avatarHtml(c),
   });
+  if (!skins.length) return item;
+  // 有皮肤时，在角色下列出「原皮」和各个皮肤
+  const branch = (sk, label, count) =>
+    `<button class="nav-item skin-item ${here && curSkin() === sk ? 'on' : ''}" data-view="character" data-id="${c.id}" data-skin="${sk}" data-drop="skin:${c.id}:${sk}">
+      <span class="skin-dot" style="--c:${c.color}"></span><span class="label">${esc(label)}</span><span class="count">${count}</span></button>`;
+  const baseCount = c.count - skins.reduce((n, k) => n + k.count, 0);
+  return item.replace('nav-item ' + cls + ' on', 'nav-item ' + cls + ' parent-on') + `<div class="skin-branch">${branch('base', '原皮', Math.max(0, baseCount))}${skins.map((k) => branch(k.id, k.name, k.count)).join('')}</div>`;
 }
 
 /** 侧边栏：作品 IP 及其下的角色、精灵 */
@@ -515,6 +543,23 @@ function sectionHtml(key, name, ic, items, width, hint) {
   </section>`;
 }
 
+/** 角色页顶部：原皮 / 皮肤 切换标签（标签上显示该分支第一张图作缩略图） */
+function skinTabsHtml(c) {
+  const sk = curSkin();
+  const pickThumb = (id) => {
+    const imgs = S.items.filter((a) => (a.skinId || 'base') === id && a.hasThumb && a.kind === 'image');
+    const best = imgs.find((a) => a.section === 'standing') || imgs.find((a) => a.section === 'turnaround') || imgs[0];
+    return best ? `style="background-image:url(${thumbUrl(best)})"` : '';
+  };
+  const count = (id) => S.items.filter((a) => (a.skinId || 'base') === id).length;
+  const tab = (id, name) => `<button class="skin-tab ${sk === id ? 'on' : ''}" data-skin-tab="${id}" data-drop="skin:${c.id}:${id}">
+      <span class="st-thumb" ${pickThumb(id)}>${pickThumb(id) ? '' : icon(id === 'base' ? 'user' : 'sparkle', 'sm')}</span>
+      <span class="st-name">${esc(name)}</span><span class="st-n">${count(id)}</span>
+      ${id === 'base' ? '' : `<span class="more" data-more="skin:${id}">${icon('more', 'sm')}</span>`}</button>`;
+  return `<div class="skin-tabs">${tab('base', '原皮')}${skinsOf(c.id).map((k) => tab(k.id, k.name)).join('')}
+    <button class="skin-tab add" data-act="new-skin">${icon('plus', 'sm')}<span class="st-name">添加皮肤</span></button></div>`;
+}
+
 /** 作品 IP 页里的角色 / 精灵卡片 */
 function memberCard(c) {
   const cover = c.coverAssetId ? `background-image:url(/api/assets/${c.coverAssetId}/thumb)` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`;
@@ -533,8 +578,10 @@ export function renderGrid() {
 
   // 角色文件夹：固定分区
   if (c && c.kind !== 'sprite' && !S.q) {
-    const by = (k) => S.items.filter((a) => (CHAR_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k);
-    el.innerHTML = CHAR_SECTIONS.map(([k, n, ic]) => sectionHtml(k, n, ic, by(k), width)).join('');
+    const sk = curSkin();
+    const inSkin = S.items.filter((a) => (a.skinId || 'base') === sk);
+    const by = (k) => inSkin.filter((a) => (CHAR_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k);
+    el.innerHTML = skinTabsHtml(c) + CHAR_SECTIONS.map(([k, n, ic]) => sectionHtml(k, n, ic, by(k), width)).join('');
     return;
   }
   // 精灵：直接放图
@@ -723,6 +770,12 @@ function catMenu(anchor, current, onPick) {
 }
 
 /** 素材可选的分区：属于普通角色 → 角色分区；只属于作品 → 作品分区；精灵没有分区 */
+/** 素材所属角色有皮肤时，可选：原皮 + 各皮肤 */
+function skinOpts(a) {
+  const c = a.characterIds.map(charById).find((x) => x && x.kind !== 'sprite' && skinsOf(x.id).length);
+  return c ? [['base', '原皮'], ...skinsOf(c.id).map((k) => [k.id, k.name])] : null;
+}
+
 function secOpts(a) {
   const chars = a.characterIds.map(charById).filter(Boolean);
   if (chars.some((c) => c.kind !== 'sprite')) return CHAR_SECTIONS;
@@ -774,6 +827,9 @@ export function renderInspector() {
 
       ${secOpts(a) ? `<div class="insp-sec"><h4>所在分区</h4>
         <button class="btn block" style="justify-content:flex-start" data-i="sec">${icon(secOpts(a).find(([k]) => k === (a.section || 'other'))?.[2] || 'folder')}${esc(SECTION_NAME[a.section] || '其他')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>` : ''}
+
+      ${skinOpts(a) ? `<div class="insp-sec"><h4>皮肤</h4>
+        <button class="btn block" style="justify-content:flex-start" data-i="skin">${icon('sparkle')}${esc(skinName(a.skinId || 'base'))}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>` : ''}
 
       <div class="insp-sec"><h4>分类</h4>
         <button class="btn block" style="justify-content:flex-start" data-i="cat">${icon(cat?.icon || 'inbox')}${esc(cat?.name || '未分类')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>
@@ -834,6 +890,16 @@ function bindInspector(el, a) {
       loadLibrary();
       renderInspector();
     }),
+  );
+  on('[data-i=skin]', 'click', (e) =>
+    showMenu(e.currentTarget, skinOpts(a).map(([id, n]) => ({
+      label: n, icon: id === 'base' ? 'user' : 'sparkle', checked: (a.skinId || 'base') === id,
+      onClick: async () => {
+        await patchAsset(a.id, { skinId: id === 'base' ? null : id });
+        loadLibrary();
+        renderInspector();
+      },
+    }))),
   );
   on('[data-i=sec]', 'click', (e) =>
     showMenu(e.currentTarget, secOpts(a).map(([k, n, ic]) => ({
@@ -928,8 +994,14 @@ function renderFolderInfo(el) {
   const ip = !isIp && ipById(f.ipId);
   let breakdown = '';
   if (!isIp && f.kind !== 'sprite') {
-    const cnt = (k) => S.items.filter((a) => (CHAR_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k).length;
-    breakdown = `<div class="insp-sec"><h4>分区</h4><div class="sec-list">${CHAR_SECTIONS.map(([k, n, ic]) => `<button class="sec-row" data-jump="${k}">${icon(ic, 'sm')}<span>${n}</span><b>${cnt(k)}</b></button>`).join('')}</div></div>`;
+    const sks = skinsOf(f.id);
+    const skinRows = sks.length
+      ? `<div class="insp-sec"><h4>皮肤</h4><div class="sec-list">${[['base', '原皮'], ...sks.map((k) => [k.id, k.name])].map(([id, n]) => `<button class="sec-row ${curSkin() === id ? 'cur' : ''}" data-skin-tab="${id}">${icon(id === 'base' ? 'user' : 'sparkle', 'sm')}<span>${esc(n)}</span><b>${S.items.filter((a) => (a.skinId || 'base') === id).length}</b></button>`).join('')}</div></div>`
+      : '';
+    breakdown = skinRows + `<div class="insp-sec"><h4>分区 · ${esc(skinName(curSkin()))}</h4>`;
+    const inSkin = S.items.filter((a) => (a.skinId || 'base') === curSkin());
+    const cnt = (k) => inSkin.filter((a) => (CHAR_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k).length;
+    breakdown += `<div class="sec-list">${CHAR_SECTIONS.map(([k, n, ic]) => `<button class="sec-row" data-jump="${k}">${icon(ic, 'sm')}<span>${n}</span><b>${cnt(k)}</b></button>`).join('')}</div></div>`;
   } else if (isIp) {
     const members = S.lib.characters.filter((c) => c.ipId === f.id);
     breakdown = `<div class="insp-sec"><h4>成员</h4><div class="sec-list">${members.map((c) => `<button class="sec-row" data-view="character" data-id="${c.id}">${icon(c.kind === 'sprite' ? 'paw' : 'user', 'sm')}<span>${esc(c.name)}</span><b>${c.count}</b></button>`).join('') || '<span class="muted" style="font-size:12.5px">还没有角色或精灵</span>'}</div></div>`;
@@ -1047,12 +1119,18 @@ function bindGlobal() {
     if (more) {
       e.stopPropagation();
       const [kind, id] = more.dataset.more.split(':');
-      return kind === 'char' ? charItemMenu(more, Number(id)) : kind === 'ip' ? ipItemMenu(more, Number(id)) : catItemMenu(more, Number(id));
+      return kind === 'char' ? charItemMenu(more, Number(id)) : kind === 'ip' ? ipItemMenu(more, Number(id)) : kind === 'skin' ? skinItemMenu(more, Number(id)) : catItemMenu(more, Number(id));
     }
     const upsec = t.closest('[data-upsec]');
     if (upsec) return pickFiles((files) => quickUpload(files, viewPreset(upsec.dataset.upsec || undefined)));
     const nav = t.closest('[data-view]');
-    if (nav) return setView(nav.dataset.id ? { type: nav.dataset.view, id: isNaN(nav.dataset.id) ? nav.dataset.id : Number(nav.dataset.id) } : { type: nav.dataset.view });
+    if (nav) {
+      const v = nav.dataset.id ? { type: nav.dataset.view, id: isNaN(nav.dataset.id) ? nav.dataset.id : Number(nav.dataset.id) } : { type: nav.dataset.view };
+      if (nav.dataset.skin) v.skin = nav.dataset.skin === 'base' ? 'base' : Number(nav.dataset.skin);
+      return setView(v);
+    }
+    const stab = t.closest('[data-skin-tab]');
+    if (stab) return setSkin(stab.dataset.skinTab === 'base' ? 'base' : Number(stab.dataset.skinTab));
     const tag = t.closest('[data-tag]');
     if (tag) return setView(S.view.type === 'tag' && S.view.id === tag.dataset.tag ? { type: 'all' } : { type: 'tag', id: tag.dataset.tag });
     const kind = t.closest('[data-kind]');
@@ -1157,10 +1235,14 @@ function bindGlobal() {
     if (tgt.dataset.sec !== undefined && !tgt.dataset.drop) {
       const p = viewPreset(tgt.dataset.sec || undefined);
       if (!p) return;
-      await batch('place', { characterId: p.characterIds[0], ipId: p.ipId, section: tgt.dataset.sec || null }, ids);
+      await batch('place', { characterId: p.characterIds[0], ipId: p.ipId, section: tgt.dataset.sec || null, ...(p.characterIds.length ? { skinId: p.skinId } : {}) }, ids);
       return toast(`已放入「${p.label}」`);
     }
-    const [kind, id] = tgt.dataset.drop.split(':');
+    const [kind, id, sk] = tgt.dataset.drop.split(':');
+    if (kind === 'skin') {
+      await batch('place', { characterId: Number(id), skinId: sk === 'base' ? null : Number(sk) }, ids);
+      return toast(`已移动 ${ids.length} 项到「${charById(Number(id))?.name} · ${skinName(sk === 'base' ? 'base' : Number(sk))}」`);
+    }
     if (kind === 'character') await batch('addCharacter', Number(id), ids).then(() => toast(`已关联 ${ids.length} 项到「${charById(Number(id))?.name}」`));
     if (kind === 'ip') await batch('ip', Number(id), ids).then(() => toast(`已放入作品「${ipById(Number(id))?.name}」`));
     if (kind === 'category') await batch('category', Number(id), ids).then(() => toast(`已移动 ${ids.length} 项到「${catById(Number(id))?.name}」`));
@@ -1252,6 +1334,37 @@ function bindGlobal() {
 }
 
 /* ================= 侧边栏项菜单 ================= */
+function skinItemMenu(anchor, id) {
+  const k = skinById(id);
+  showMenu(anchor, [
+    {
+      label: '重命名', icon: 'edit',
+      onClick: async () => {
+        const n = await promptDialog('重命名皮肤', k.name);
+        if (!n) return;
+        try {
+          await api(`/skins/${id}`, { method: 'PATCH', body: { name: n } });
+          loadLibrary();
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+      },
+    },
+    '-',
+    {
+      label: '删除皮肤', icon: 'trash', danger: true,
+      onClick: async () => {
+        if (!(await confirmDialog('删除皮肤', `删除「${k.name}」？其中的素材会回到「原皮」，不会被删除。`, { ok: '删除', danger: true }))) return;
+        await api(`/skins/${id}`, { method: 'DELETE' });
+        toast('皮肤已删除');
+        if (S.view.skin === id) S.view = { ...S.view, skin: 'base' };
+        await loadLibrary();
+        loadItems();
+      },
+    },
+  ]);
+}
+
 function ipItemMenu(anchor, id) {
   const ip = ipById(id);
   showMenu(anchor, [
@@ -1330,6 +1443,20 @@ const actions = {
   'new-char-in': (btn) => characterModal(null, { ipId: Number(btn.dataset.ip), kind: 'character' }),
   'new-sprite-in': (btn) => characterModal(null, { ipId: Number(btn.dataset.ip), kind: 'sprite' }),
   'edit-ip': () => ipModal(ipById(S.view.id)),
+  'new-skin': async () => {
+    const c = curChar();
+    if (!c) return;
+    const n = await promptDialog(`为「${c.name}」添加皮肤`, '', '例如：夏日泳装、礼服、觉醒形态');
+    if (!n) return;
+    try {
+      const r = await api('/skins', { method: 'POST', body: { characterId: c.id, name: n } });
+      await loadLibrary();
+      setSkin(r.id);
+      toast(`已添加皮肤「${n}」`);
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  },
   'edit-char': () => characterModal(charById(S.view.id)),
   'new-cat': () => categoryModal(),
   settings: () => settingsModal(),

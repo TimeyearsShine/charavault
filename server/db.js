@@ -108,6 +108,17 @@ addColumn('assets', 'section', 'TEXT');
 addColumn('assets', 'ip_id', 'INTEGER REFERENCES ips(id) ON DELETE SET NULL');
 addColumn('assets', 'original_name', 'TEXT');
 
+/* ---- 角色皮肤：每个角色默认是「原皮」（skin_id 为空），可再添加皮肤分支 ---- */
+db.exec(`CREATE TABLE IF NOT EXISTS skins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+)`);
+addColumn('assets', 'skin_id', 'INTEGER REFERENCES skins(id) ON DELETE SET NULL');
+
 /** 角色文件夹的固定分区 / 作品 IP 下的公共分区 */
 export const CHAR_SECTIONS = { turnaround: '四视图', detail: '身体部位细节', expression: '表情差分', voice: '语音', standing: '角色立绘', other: '其他' };
 export const IP_SECTIONS = { background: '背景图', setting: '设定资料', other: '其他' };
