@@ -1,7 +1,8 @@
 import {
   icon, $, $$, esc, h, api, toast, modal, confirmDialog, fmtSize, uploadXHR, analyzeFile, fileUrl, CATEGORY_ICONS, SWATCHES, CHAR_SECTIONS, IP_SECTIONS,
+  coverUrl, removeCover, pickImageFile,
 } from './lib.js';
-import { S, charById, ipById, skinById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView } from './app.js';
+import { S, charById, ipById, skinById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView, setCoverFrom } from './app.js';
 
 /* ================= 上传 ================= */
 const AUTO_CAT = { audio: ['语音', '音频', '配音'], image: [], video: ['视频'] };
@@ -250,13 +251,13 @@ export function characterModal(c, opts = {}) {
     </div>
     <div class="field"><label>代表色</label>${swatchHtml(color)}</div>
     <div class="field"><label data-dl>设定</label><textarea class="textarea" data-d rows="7">${esc(c?.description || '')}</textarea></div>
-    ${edit ? `<p class="muted" style="font-size:12.5px;margin:0">提示：在任意图片的详情面板中点击「设为封面」即可更换封面。</p>` : ''}
+    ${edit ? coverRowHtml('char', c) : ''}
   </div>`);
   colorPicker(body, color, (v) => (color = v));
   const m = modal({
     title: '',
     body,
-    footer: `${edit ? `<button class="btn danger left" data-del>${icon('trash', 'sm')}删除</button>${c.coverAssetId ? `<button class="btn left" data-uncover>移除封面</button>` : ''}` : ''}<button class="btn" data-x>取消</button><button class="btn primary" data-ok>${edit ? '保存' : '创建'}</button>`,
+    footer: `${edit ? `<button class="btn danger left" data-del>${icon('trash', 'sm')}删除</button>` : ''}<button class="btn" data-x>取消</button><button class="btn primary" data-ok>${edit ? '保存' : '创建'}</button>`,
   });
   const syncKind = () => {
     $$('[data-k]', body).forEach((b) => b.classList.toggle('on', b.dataset.k === kind));
@@ -289,11 +290,7 @@ export function characterModal(c, opts = {}) {
       toast(e.message, 'err');
     }
   };
-  $('[data-uncover]', m.el)?.addEventListener('click', async () => {
-    await api(`/characters/${c.id}`, { method: 'PATCH', body: { coverAssetId: null } });
-    m.close();
-    loadLibrary();
-  });
+  if (edit) bindCoverRow(body, 'char', c, m);
   $('[data-del]', m.el)?.addEventListener('click', async () => {
     if (!(await confirmDialog('删除角色', `删除「${c.name}」？素材本身不会被删除，只会解除关联。`, { ok: '删除', danger: true }))) return;
     await api(`/characters/${c.id}`, { method: 'DELETE' });
@@ -301,6 +298,29 @@ export function characterModal(c, opts = {}) {
     toast('角色已删除');
     await loadLibrary();
     loadItems();
+  });
+}
+
+/* ---- 编辑框里的封面行 ---- */
+function coverRowHtml(type, o) {
+  const cv = coverUrl(type, o);
+  return `<div class="field"><label>封面（正方形）</label><div class="cover-row">
+    <span class="cover-prev" style="${cv ? `background-image:url(${cv})` : `background:linear-gradient(150deg, ${o.color}, #1a1a22)`}">${cv ? '' : icon('image')}</span>
+    <button type="button" class="btn sm" data-cv-up>${icon('upload', 'sm')}${cv ? '更换' : '上传'}封面</button>
+    ${cv ? '<button type="button" class="btn sm danger" data-cv-rm>移除</button>' : ''}</div></div>`;
+}
+function bindCoverRow(body, type, o, m) {
+  $('[data-cv-up]', body)?.addEventListener('click', async () => {
+    const f = await pickImageFile();
+    if (!f) return;
+    m.close();
+    setCoverFrom(type, o, f, o.name);
+  });
+  $('[data-cv-rm]', body)?.addEventListener('click', async () => {
+    await removeCover(type, o.id);
+    m.close();
+    toast('已移除封面');
+    loadLibrary();
   });
 }
 
@@ -312,13 +332,13 @@ export function ipModal(ip) {
     <div class="field"><label>作品名称</label><input class="input" data-n value="${esc(ip?.name || '')}" placeholder="例如：鸣潮、原创企划《xxx》" maxlength="40"></div>
     <div class="field"><label>代表色</label>${swatchHtml(color)}</div>
     <div class="field"><label>简介 / 世界观</label><textarea class="textarea" data-d rows="6" placeholder="世界观、阵营、时间线……">${esc(ip?.description || '')}</textarea></div>
-    <p class="muted" style="font-size:12.5px;margin:0">作品下可以创建角色（带四视图、表情差分、语音等分区）和精灵（直接放图），还可以放背景图等公共素材。</p>
+    ${edit ? coverRowHtml('ip', ip) : '<p class="muted" style="font-size:12.5px;margin:0">作品下可以创建角色（带四视图、表情差分、语音等分区）和精灵（直接放图），还可以放背景图等公共素材。</p>'}
   </div>`);
   colorPicker(body, color, (v) => (color = v));
   const m = modal({
     title: edit ? '编辑作品' : '新建作品 IP',
     body,
-    footer: `${edit ? `<button class="btn danger left" data-del>${icon('trash', 'sm')}删除</button>${ip.coverAssetId ? `<button class="btn left" data-uncover>移除封面</button>` : ''}` : ''}<button class="btn" data-x>取消</button><button class="btn primary" data-ok>${edit ? '保存' : '创建'}</button>`,
+    footer: `${edit ? `<button class="btn danger left" data-del>${icon('trash', 'sm')}删除</button>` : ''}<button class="btn" data-x>取消</button><button class="btn primary" data-ok>${edit ? '保存' : '创建'}</button>`,
   });
   $('[data-x]', m.el).onclick = m.close;
   $('[data-ok]', m.el).onclick = async () => {
@@ -340,11 +360,7 @@ export function ipModal(ip) {
       toast(e.message, 'err');
     }
   };
-  $('[data-uncover]', m.el)?.addEventListener('click', async () => {
-    await api(`/ips/${ip.id}`, { method: 'PATCH', body: { coverAssetId: null } });
-    m.close();
-    loadLibrary();
-  });
+  if (edit) bindCoverRow(body, 'ip', ip, m);
   $('[data-del]', m.el)?.addEventListener('click', async () => {
     if (!(await confirmDialog('删除作品', `删除「${ip.name}」？其中的角色、精灵和素材都会保留，只是不再归属这个作品。`, { ok: '删除', danger: true }))) return;
     await api(`/ips/${ip.id}`, { method: 'DELETE' });

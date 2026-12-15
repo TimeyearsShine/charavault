@@ -29,7 +29,8 @@ config.dataDir = path.resolve(ROOT, config.dataDir);
 config.filesDir = path.join(config.dataDir, 'files');
 config.thumbsDir = path.join(config.dataDir, 'thumbs');
 config.tmpDir = path.join(config.dataDir, 'tmp');
-for (const d of [config.dataDir, config.filesDir, config.thumbsDir, config.tmpDir]) fs.mkdirSync(d, { recursive: true });
+config.coversDir = path.join(config.dataDir, 'covers');
+for (const d of [config.dataDir, config.filesDir, config.thumbsDir, config.tmpDir, config.coversDir]) fs.mkdirSync(d, { recursive: true });
 
 // 签名密钥：首次启动自动生成并持久化
 const secretPath = path.join(config.dataDir, '.secret');

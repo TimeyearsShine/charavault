@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
 import { config } from './config.js';
@@ -119,7 +120,7 @@ api.get('/library', (req, res) => {
     )
     .all(uid)
     .map((c) => ({
-      id: c.id, name: c.name, color: c.color, description: c.description, coverAssetId: c.cover_asset_id,
+      id: c.id, name: c.name, color: c.color, description: c.description, coverAssetId: c.cover_asset_id, coverV: c.cover_v || null,
       count: c.count, updatedAt: c.updated_at, ipId: c.ip_id || null, kind: c.kind || 'character',
     }));
   const ips = db
@@ -128,7 +129,7 @@ api.get('/library', (req, res) => {
        FROM ips i WHERE i.user_id = ? ORDER BY i.sort, i.id`,
     )
     .all(uid)
-    .map((i) => ({ id: i.id, name: i.name, color: i.color, description: i.description, coverAssetId: i.cover_asset_id, ownCount: i.own, updatedAt: i.updated_at }));
+    .map((i) => ({ id: i.id, name: i.name, color: i.color, description: i.description, coverAssetId: i.cover_asset_id, coverV: i.cover_v || null, ownCount: i.own, updatedAt: i.updated_at }));
   const categories = db
     .prepare(
       `SELECT c.*, (SELECT COUNT(*) FROM assets a WHERE a.category_id = c.id AND a.deleted_at IS NULL) AS count
@@ -169,7 +170,7 @@ api.get('/library', (req, res) => {
        FROM skins s WHERE s.user_id = ? ORDER BY s.sort, s.id`,
     )
     .all(uid)
-    .map((s) => ({ id: s.id, characterId: s.character_id, name: s.name, count: s.count }));
+    .map((s) => ({ id: s.id, characterId: s.character_id, name: s.name, count: s.count, coverV: s.cover_v || null }));
   res.json({ ips, characters, skins, categories, tags, stats });
 });
 
@@ -214,6 +215,50 @@ api.delete('/ips/:id', (req, res) => {
   });
   broadcast(uid, 'library');
   broadcast(uid, 'assets');
+  res.json({ ok: true });
+});
+
+/* ---------------- 封面（角色 / 精灵 / 作品 / 皮肤） ---------------- */
+const COVER_TABLE = { char: 'characters', ip: 'ips', skin: 'skins' };
+const coverPath = (type, id) => path.join(config.coversDir, `${type}_${Number(id)}.webp`);
+const coverUpload = multer({ dest: config.tmpDir, limits: { fileSize: 8 * 1024 * 1024, files: 1 } });
+function coverOwner(req, res) {
+  const table = COVER_TABLE[req.params.type];
+  if (!table) return bad(res, '类型无效'), null;
+  const row = db.prepare(`SELECT id FROM ${table} WHERE id = ? AND user_id = ?`).get(Number(req.params.id), req.user.id);
+  if (!row) return bad(res, '不存在', 404), null;
+  return table;
+}
+
+api.get('/covers/:type/:id', (req, res) => {
+  const table = coverOwner(req, res);
+  if (!table) return;
+  const p = coverPath(req.params.type, req.params.id);
+  if (!fs.existsSync(p)) return res.status(404).end();
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  res.type('image/webp').sendFile(p);
+});
+
+/** 上传封面：前端已裁成正方形 webp */
+api.post('/covers/:type/:id', coverUpload.single('file'), h(async (req, res) => {
+  const table = coverOwner(req, res);
+  if (!table) return req.file && fs.promises.unlink(req.file.path).catch(() => {});
+  if (!req.file) return bad(res, '没有收到图片');
+  await fs.promises.copyFile(req.file.path, coverPath(req.params.type, req.params.id));
+  await fs.promises.unlink(req.file.path).catch(() => {});
+  const v = now();
+  db.prepare(`UPDATE ${table} SET cover_v = ? WHERE id = ?`).run(v, Number(req.params.id));
+  broadcast(req.user.id, 'library');
+  res.json({ ok: true, coverV: v });
+}));
+
+/** 移除封面（同时清除旧的「素材作封面」设置） */
+api.delete('/covers/:type/:id', async (req, res) => {
+  const table = coverOwner(req, res);
+  if (!table) return;
+  await fs.promises.unlink(coverPath(req.params.type, req.params.id)).catch(() => {});
+  db.prepare(`UPDATE ${table} SET cover_v = NULL${table === 'skins' ? '' : ', cover_asset_id = NULL'} WHERE id = ?`).run(Number(req.params.id));
+  broadcast(req.user.id, 'library');
   res.json({ ok: true });
 });
 

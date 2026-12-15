@@ -119,6 +119,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS skins (
 )`);
 addColumn('assets', 'skin_id', 'INTEGER REFERENCES skins(id) ON DELETE SET NULL');
 
+/* ---- 单独上传的封面（正方形 webp，存在 data/covers/），cover_v 为版本号（更新时间） ---- */
+for (const t of ['characters', 'ips', 'skins']) addColumn(t, 'cover_v', 'INTEGER');
+
 /** 角色文件夹的固定分区 / 作品 IP 下的公共分区 */
 export const CHAR_SECTIONS = { turnaround: '四视图', detail: '身体部位细节', expression: '表情差分', voice: '语音', standing: '角色立绘', other: '其他' };
 export const IP_SECTIONS = { background: '背景图', setting: '设定资料', other: '其他' };

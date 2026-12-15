@@ -350,3 +350,130 @@ async function drawThumb(src, w, hgt) {
   const thumb = await new Promise((res) => c.toBlob(res, 'image/webp', 0.84));
   return { thumb, color };
 }
+
+/* ---------- 封面 ---------- */
+/** 封面地址：单独上传的封面优先，其次是旧的「素材作封面」 */
+export function coverUrl(type, o) {
+  if (!o) return null;
+  if (o.coverV) return `/api/covers/${type}/${o.id}?v=${o.coverV}`;
+  if (o.coverAssetId) return `/api/assets/${o.coverAssetId}/thumb`;
+  return null;
+}
+
+export async function uploadCover(type, id, blob) {
+  const form = new FormData();
+  form.append('file', blob, 'cover.webp');
+  const r = await fetch(`/api/covers/${type}/${id}`, { method: 'POST', body: form, credentials: 'same-origin' });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || '封面上传失败');
+  return d;
+}
+export const removeCover = (type, id) => api(`/covers/${type}/${id}`, { method: 'DELETE' });
+
+/** 选择本地图片文件 */
+export function pickImageFile() {
+  return new Promise((resolve) => {
+    const inp = h('<input type="file" accept="image/*" hidden>');
+    inp.onchange = () => resolve(inp.files[0] || null);
+    document.body.append(inp);
+    inp.click();
+    setTimeout(() => inp.remove(), 60000);
+  });
+}
+
+/**
+ * 正方形裁剪：拖动调整位置，滚轮 / 滑块缩放。
+ * src 可以是 File / Blob 或同源图片地址。返回 512×512 的 webp Blob，取消则返回 null。
+ */
+export function cropSquare(src, title = '裁剪封面') {
+  return new Promise((resolve) => {
+    const BOX = 320;
+    const OUT = 512;
+    const url = src instanceof Blob ? URL.createObjectURL(src) : src;
+    const body = h(`<div class="crop">
+      <div class="crop-stage"><img alt="" draggable="false"><div class="crop-ring"></div><div class="crop-loading">${icon('loader', 'spin')}</div></div>
+      <div class="crop-zoom">${icon('image', 'sm')}<input type="range" min="1" max="4" step="0.01" value="1">${icon('image')}</div>
+      <p class="muted" style="font-size:12.5px;text-align:center;margin:6px 0 0">拖动图片调整位置，滚轮或滑块缩放</p></div>`);
+    let done = false;
+    const m = modal({
+      title,
+      body,
+      footer: `<button class="btn" data-no>取消</button><button class="btn primary" data-yes disabled>${icon('check', 'sm')}使用这张</button>`,
+      onClose: () => {
+        if (src instanceof Blob) URL.revokeObjectURL(url);
+        if (!done) resolve(null);
+      },
+    });
+    const img = $('img', body);
+    const range = $('input', body);
+    let iw = 0, ih = 0, base = 1, zoom = 1, x = 0, y = 0;
+    const clamp = () => {
+      const s = base * zoom;
+      x = Math.min(0, Math.max(BOX - iw * s, x));
+      y = Math.min(0, Math.max(BOX - ih * s, y));
+    };
+    const draw = () => {
+      clamp();
+      img.style.transform = `translate(${x}px, ${y}px) scale(${base * zoom})`;
+    };
+    const setZoom = (z, cx = BOX / 2, cy = BOX / 2) => {
+      const old = base * zoom;
+      zoom = Math.min(4, Math.max(1, z));
+      const s = base * zoom;
+      // 以光标位置为中心缩放
+      x = cx - ((cx - x) / old) * s;
+      y = cy - ((cy - y) / old) * s;
+      range.value = zoom;
+      draw();
+    };
+    img.onload = () => {
+      iw = img.naturalWidth;
+      ih = img.naturalHeight;
+      base = Math.max(BOX / iw, BOX / ih);
+      // 竖图默认对准上部（通常是脸），横图居中
+      x = (BOX - iw * base) / 2;
+      y = ih > iw ? 0 : (BOX - ih * base) / 2;
+      draw();
+      $('.crop-loading', body).remove();
+      $('[data-yes]', m.el).disabled = false;
+    };
+    img.onerror = () => {
+      toast('图片加载失败', 'err');
+      m.close();
+    };
+    img.src = url;
+    range.oninput = () => setZoom(Number(range.value));
+    const stage = $('.crop-stage', body);
+    stage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const r = stage.getBoundingClientRect();
+      setZoom(zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08), e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+    stage.addEventListener('pointerdown', (e) => {
+      stage.setPointerCapture(e.pointerId);
+      const sx = e.clientX - x, sy = e.clientY - y;
+      const move = (ev) => {
+        x = ev.clientX - sx;
+        y = ev.clientY - sy;
+        draw();
+      };
+      const up = () => (stage.removeEventListener('pointermove', move), stage.removeEventListener('pointerup', up));
+      stage.addEventListener('pointermove', move);
+      stage.addEventListener('pointerup', up);
+    });
+    $('[data-no]', m.el).onclick = () => m.close();
+    $('[data-yes]', m.el).onclick = () => {
+      const s = base * zoom;
+      const c = document.createElement('canvas');
+      c.width = c.height = OUT;
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, -x / s, -y / s, BOX / s, BOX / s, 0, 0, OUT, OUT);
+      c.toBlob((b) => {
+        done = true;
+        m.close();
+        resolve(b);
+      }, 'image/webp', 0.9);
+    };
+  });
+}

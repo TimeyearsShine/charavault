@@ -1,6 +1,7 @@
 import {
   icon, $, $$, esc, h, api, toast, showMenu, closeMenu, confirmDialog, promptDialog, debounce, seeded,
   fmtSize, fmtDur, fmtDate, timeAgo, thumbUrl, fileUrl, KIND_ICON, KIND_NAME, CHAR_SECTIONS, IP_SECTIONS, SECTION_NAME,
+  coverUrl, uploadCover, removeCover, pickImageFile, cropSquare,
 } from './lib.js';
 import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox } from './dialogs.js';
 
@@ -267,8 +268,9 @@ export function setView(v, load = true) {
 
 /* ================= 侧边栏 ================= */
 function avatarHtml(c, size) {
-  const st = c.coverAssetId ? `background-image:url(/api/assets/${c.coverAssetId}/thumb)` : `background:${c.color}`;
-  return `<span class="avatar" style="${st};--c:${c.color}${size ? `;width:${size}px;height:${size}px` : ''}">${c.coverAssetId ? '' : esc(c.name.slice(0, 1))}</span>`;
+  const cv = coverUrl('char', c);
+  const st = cv ? `background-image:url(${cv})` : `background:${c.color}`;
+  return `<span class="avatar" style="${st};--c:${c.color}${size ? `;width:${size}px;height:${size}px` : ''}">${cv ? '' : esc(c.name.slice(0, 1))}</span>`;
 }
 
 function navItem({ type, id, label, ico, count, drop, more, avatar, cls = '', caret }) {
@@ -285,7 +287,7 @@ function charNav(c, cls) {
   const here = S.view.type === 'character' && S.view.id === c.id;
   const item = navItem({
     type: 'character', id: c.id, label: c.name, count: c.count, drop: `character:${c.id}`, more: `char:${c.id}`, cls,
-    avatar: c.kind === 'sprite' ? `<span class="avatar sprite" style="background:${c.coverAssetId ? `url(/api/assets/${c.coverAssetId}/thumb) center/cover` : c.color};--c:${c.color}">${c.coverAssetId ? '' : icon('paw', 'sm')}</span>` : avatarHtml(c),
+    avatar: c.kind === 'sprite' ? `<span class="avatar sprite" style="background:${coverUrl('char', c) ? `url(${coverUrl('char', c)}) center/cover` : c.color};--c:${c.color}">${coverUrl('char', c) ? '' : icon('paw', 'sm')}</span>` : avatarHtml(c),
   });
   if (!skins.length) return item;
   // 有皮肤时，在角色下列出「原皮」和各个皮肤
@@ -303,8 +305,8 @@ function ipTree(ip) {
   const chars = members.filter((c) => c.kind !== 'sprite');
   const sprites = members.filter((c) => c.kind === 'sprite');
   const total = members.reduce((s, c) => s + c.count, 0) + ip.ownCount;
-  const ipIcon = ip.coverAssetId
-    ? `<span class="avatar square" style="background-image:url(/api/assets/${ip.coverAssetId}/thumb);--c:${ip.color}"></span>`
+  const ipIcon = coverUrl('ip', ip)
+    ? `<span class="avatar square" style="background-image:url(${coverUrl('ip', ip)});--c:${ip.color}"></span>`
     : `<span class="avatar square" style="background:${ip.color}">${icon('layers', 'sm')}</span>`;
   return `${navItem({ type: 'ip', id: ip.id, label: ip.name, count: total, drop: `ip:${ip.id}`, more: `ip:${ip.id}`, avatar: ipIcon, caret: open, cls: 'ip-item' })}
     ${open ? `<div class="tree">${chars.map((c) => charNav(c, 'child')).join('')}
@@ -422,11 +424,11 @@ function renderHero() {
   if (!c) return (el.innerHTML = '');
   const sprite = c.kind === 'sprite';
   const ip = ipById(c.ipId);
-  const cover = c.coverAssetId ? `/api/assets/${c.coverAssetId}/thumb` : '';
+  const cover = coverUrl('char', c) || '';
   el.innerHTML = `<section class="hero">
     <div class="hero-bg" style="${cover ? `background-image:url(${cover})` : `background:${c.color}`}"></div>
     <div class="hero-body">
-      <div class="hero-cover" data-act="edit-char" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`}" title="编辑">${cover ? '' : sprite ? icon('paw', 'lg') : esc(c.name.slice(0, 1))}</div>
+      <div class="hero-cover" data-act="cover-char" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`}" title="更换封面">${cover ? '' : sprite ? icon('paw', 'lg') : esc(c.name.slice(0, 1))}<span class="cover-edit">${icon('image', 'sm')}${cover ? '更换封面' : '上传封面'}</span></div>
       <div class="hero-info">
         ${ip ? `<button class="crumb" data-view="ip" data-id="${ip.id}">${icon('layers', 'sm')}${esc(ip.name)}${icon('right', 'sm')}</button>` : ''}
         <h2><span class="swatch" style="background:${c.color}"></span>${esc(c.name)}${sprite ? `<span class="chip kind-chip">${icon('paw', 'sm')}精灵</span>` : ''}</h2>
@@ -446,11 +448,11 @@ function renderIpHero(el) {
   const members = S.lib.characters.filter((c) => c.ipId === ip.id);
   const nChar = members.filter((c) => c.kind !== 'sprite').length;
   const nSprite = members.length - nChar;
-  const cover = ip.coverAssetId ? `/api/assets/${ip.coverAssetId}/thumb` : '';
+  const cover = coverUrl('ip', ip) || '';
   el.innerHTML = `<section class="hero">
     <div class="hero-bg" style="${cover ? `background-image:url(${cover})` : `background:${ip.color}`}"></div>
     <div class="hero-body">
-      <div class="hero-cover wide" data-act="edit-ip" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${ip.color}, #1a1a22)`}" title="编辑作品">${cover ? '' : icon('layers', 'lg')}</div>
+      <div class="hero-cover" data-act="cover-ip" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${ip.color}, #1a1a22)`}" title="更换封面">${cover ? '' : icon('layers', 'lg')}<span class="cover-edit">${icon('image', 'sm')}${cover ? '更换封面' : '上传封面'}</span></div>
       <div class="hero-info">
         <div class="crumb static">${icon('layers', 'sm')}作品 IP</div>
         <h2><span class="swatch" style="background:${ip.color}"></span>${esc(ip.name)}</h2>
@@ -547,6 +549,8 @@ function sectionHtml(key, name, ic, items, width, hint) {
 function skinTabsHtml(c) {
   const sk = curSkin();
   const pickThumb = (id) => {
+    const own = id === 'base' ? coverUrl('char', c) : coverUrl('skin', skinById(id));
+    if (own) return `style="background-image:url(${own})"`;
     const imgs = S.items.filter((a) => (a.skinId || 'base') === id && a.hasThumb && a.kind === 'image');
     const best = imgs.find((a) => a.section === 'standing') || imgs.find((a) => a.section === 'turnaround') || imgs[0];
     return best ? `style="background-image:url(${thumbUrl(best)})"` : '';
@@ -562,10 +566,13 @@ function skinTabsHtml(c) {
 
 /** 作品 IP 页里的角色 / 精灵卡片 */
 function memberCard(c) {
-  const cover = c.coverAssetId ? `background-image:url(/api/assets/${c.coverAssetId}/thumb)` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`;
-  return `<button class="member" data-view="character" data-id="${c.id}" data-drop="character:${c.id}">
-    <div class="m-cover" style="${cover}">${c.coverAssetId ? '' : c.kind === 'sprite' ? icon('paw', 'lg') : `<b>${esc(c.name.slice(0, 1))}</b>`}</div>
-    <div class="m-info"><b>${esc(c.name)}</b><span>${c.count} 个素材</span></div></button>`;
+  const cv = coverUrl('char', c);
+  const cover = cv ? `background-image:url(${cv})` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`;
+  const nSkin = c.kind === 'sprite' ? 0 : skinsOf(c.id).length;
+  return `<button class="member" data-view="character" data-id="${c.id}" data-drop="character:${c.id}" style="--c:${c.color}">
+    <div class="m-cover" style="${cover}">${cv ? '' : c.kind === 'sprite' ? icon('paw', 'lg') : `<b>${esc(c.name.slice(0, 1))}</b>`}
+      <span class="m-badge">${c.count}</span>${nSkin ? `<span class="m-skins">${icon('sparkle', 'sm')}${nSkin + 1}</span>` : ''}</div>
+    <div class="m-name">${esc(c.name)}</div></button>`;
 }
 
 export function renderGrid() {
@@ -948,23 +955,23 @@ function bindInspector(el, a) {
   on('[data-i=restore]', 'click', () => batch('restore', null, [a.id]).then(() => toast('已恢复')));
   on('[data-i=move]', 'click', () => moveStorage([a.id], a.storage === 'baidu' ? 'local' : 'baidu'));
   on('[data-i=cover]', 'click', (e) => {
-    const pick = async (c) => {
-      await api(`/characters/${c.id}`, { method: 'PATCH', body: { coverAssetId: a.id } });
-      toast(`已设为「${c.name}」的封面`);
-      loadLibrary();
-    };
-    const pickIp = async (ip) => {
-      await api(`/ips/${ip.id}`, { method: 'PATCH', body: { coverAssetId: a.id } });
-      toast(`已设为作品「${ip.name}」的封面`);
-      loadLibrary();
-    };
-    if (S.view.type === 'character') return pick(charById(S.view.id));
-    if (S.view.type === 'ip') return pickIp(ipById(S.view.id));
+    const go = (type, o, label) => setCoverFrom(type, o, fileUrl(a), label);
+    const c = curChar();
+    if (c) {
+      const sk = curSkin();
+      if (sk === 'base' || c.kind === 'sprite') return go('char', c, c.name);
+      return showMenu(e.currentTarget, [
+        { header: '设为谁的封面？' },
+        { label: `角色「${c.name}」`, html: avatarHtml(c), onClick: () => go('char', c, c.name) },
+        { label: `皮肤「${skinName(sk)}」`, icon: 'sparkle', onClick: () => go('skin', skinById(sk), skinName(sk)) },
+      ]);
+    }
+    if (S.view.type === 'ip') return go('ip', ipById(S.view.id), ipById(S.view.id).name);
     const chars = a.characterIds.length ? a.characterIds.map(charById).filter(Boolean) : S.lib.characters;
     showMenu(e.currentTarget, [
       { header: '设为谁的封面？' },
-      ...chars.map((c) => ({ label: c.name, html: avatarHtml(c), onClick: () => pick(c) })),
-      ...(S.lib.ips.length ? ['-', ...S.lib.ips.map((ip) => ({ label: `作品：${ip.name}`, icon: 'layers', onClick: () => pickIp(ip) }))] : []),
+      ...chars.map((x) => ({ label: x.name, html: avatarHtml(x), onClick: () => go('char', x, x.name) })),
+      ...(S.lib.ips.length ? ['-', ...S.lib.ips.map((ip) => ({ label: `作品：${ip.name}`, icon: 'layers', onClick: () => go('ip', ip, ip.name) }))] : []),
     ]);
   });
   on('[data-i=more]', 'click', (e) =>
@@ -1285,6 +1292,12 @@ function bindGlobal() {
     $$('.drop-hot').forEach((x) => x.classList.remove('drop-hot'));
     const files = [...e.dataTransfer.files];
     if (!files.length) return;
+    // 图片直接拖到角色 / 作品的大封面上：裁剪后设为封面
+    if (e.target.closest?.('.hero-cover') && files[0].type.startsWith('image/')) {
+      const c = curChar();
+      if (c) return setCoverFrom('char', c, files[0], c.name);
+      if (S.view.type === 'ip') return setCoverFrom('ip', ipById(S.view.id), files[0], ipById(S.view.id).name);
+    }
     const sec = secUnder(e);
     if (sec) return quickUpload(files, viewPreset(sec.dataset.sec || undefined));
     openUpload(files, viewPreset());
@@ -1334,9 +1347,49 @@ function bindGlobal() {
 }
 
 /* ================= 侧边栏项菜单 ================= */
+/** 从图片（文件或素材地址）裁剪正方形并设为封面 */
+export async function setCoverFrom(type, o, src, label) {
+  const blob = await cropSquare(src, `设置「${label}」的封面`);
+  if (!blob) return;
+  try {
+    await uploadCover(type, o.id, blob);
+    toast(`已更新「${label}」的封面`);
+    loadLibrary();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+/** 封面菜单：上传图片 / 移除 */
+export function coverMenu(anchor, type, o, label) {
+  const has = !!coverUrl(type, o);
+  showMenu(anchor, [
+    { header: `「${label}」的封面（正方形）` },
+    {
+      label: '上传图片…', icon: 'upload',
+      onClick: async () => {
+        const f = await pickImageFile();
+        if (f) setCoverFrom(type, o, f, label);
+      },
+    },
+    { label: '从素材里选：选中图片后点「设为封面」', icon: 'image', onClick: () => toast('在下方选中一张图片，然后在右侧详情里点「设为封面」', 'info', 4000) },
+    ...(has
+      ? ['-', {
+          label: '移除封面', icon: 'x', danger: true,
+          onClick: async () => {
+            await removeCover(type, o.id);
+            toast('已移除封面');
+            loadLibrary();
+          },
+        }]
+      : []),
+  ]);
+}
+
 function skinItemMenu(anchor, id) {
   const k = skinById(id);
   showMenu(anchor, [
+    { label: '设置封面', icon: 'image', onClick: () => coverMenu(anchor, 'skin', k, k.name) },
     {
       label: '重命名', icon: 'edit',
       onClick: async () => {
@@ -1443,6 +1496,8 @@ const actions = {
   'new-char-in': (btn) => characterModal(null, { ipId: Number(btn.dataset.ip), kind: 'character' }),
   'new-sprite-in': (btn) => characterModal(null, { ipId: Number(btn.dataset.ip), kind: 'sprite' }),
   'edit-ip': () => ipModal(ipById(S.view.id)),
+  'cover-char': (el) => coverMenu(el, 'char', curChar(), curChar().name),
+  'cover-ip': (el) => coverMenu(el, 'ip', ipById(S.view.id), ipById(S.view.id).name),
   'new-skin': async () => {
     const c = curChar();
     if (!c) return;
