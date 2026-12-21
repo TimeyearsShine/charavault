@@ -4,6 +4,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('cvDesktop', {
   isDesktop: true,
   platform: process.platform,
+  /** Windows 11 云母背景（主进程决定，网页据此使用半透明背景） */
+  mica: process.argv.includes('--cv-mica'),
+  setTheme: (dark) => ipcRenderer.send('cv:theme', dark),
   /** items: [{ id, name, size, mime }] */
   prefetch: (items) => ipcRenderer.send('cv:prefetch', items),
   startDrag: (items) => ipcRenderer.send('cv:start-drag', items),

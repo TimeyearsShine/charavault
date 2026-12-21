@@ -2,7 +2,7 @@
 // 界面直接加载你服务器上的 CharaVault 网页；桌面端额外提供：
 //   · 把图片 / 语音直接拖出窗口（拖进聊天软件、PS、文件夹等）
 //   · Ctrl+C 复制图片到剪贴板
-const { app, BrowserWindow, ipcMain, Menu, shell, clipboard, ClipboardItem, nativeImage, session, dialog, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, shell, clipboard, ClipboardItem, nativeImage, session, dialog, protocol, net, nativeTheme } = require('electron');
 const { pathToFileURL } = require('node:url');
 
 // 本地素材库里的文件通过 cvlocal:// 提供给页面（需在 app ready 之前注册）
@@ -13,8 +13,15 @@ const path = require('node:path');
 const fs = require('node:fs');
 
 const isMac = process.platform === 'darwin';
+const os = require('node:os');
+// Windows 11 22H2（build 22621）起支持云母（Mica）材质
+const winBuild = process.platform === 'win32' ? Number(os.release().split('.')[2]) || 0 : 0;
+const canMica = winBuild >= 22621;
+const TITLE_H = 60; // 与网页顶栏同高
+const overlay = (dark) => ({ color: '#00000000', symbolColor: dark ? '#c9ccd6' : '#3a3d4a', height: TITLE_H });
 // 开发调试：用独立的数据目录启动第二个实例
 if (process.env.CV_USER_DATA) app.setPath('userData', process.env.CV_USER_DATA);
+if (process.env.CV_PICTURES) app.setPath('pictures', process.env.CV_PICTURES);
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 const cacheDir = () => path.join(app.getPath('temp'), 'CharaVault-files');
 const appIcon = () => nativeImage.createFromPath(path.join(__dirname, 'build', 'icon.png'));
@@ -56,7 +63,10 @@ function createWindow() {
     minHeight: 620,
     title: 'CharaVault',
     icon: appIcon(),
-    backgroundColor: '#0d0e12',
+    // 无边框：系统标题栏、菜单栏隐藏，由网页顶栏充当标题栏，右上角保留系统的最小化 / 最大化 / 关闭按钮
+    titleBarStyle: 'hidden',
+    ...(isMac ? { trafficLightPosition: { x: 18, y: 22 } } : { titleBarOverlay: overlay(s.dark !== false) }),
+    ...(canMica ? { backgroundMaterial: 'mica', backgroundColor: '#00000000' } : { backgroundColor: s.dark === false ? '#f5f5f8' : '#0d0e12' }),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -65,6 +75,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      additionalArguments: canMica ? ['--cv-mica'] : [],
     },
   });
   if (s.maximized) win.maximize();
@@ -176,6 +187,7 @@ const fromServer = (e) => serverOrigin() && e.senderFrame && e.senderFrame.url.s
 // 文件按 作品/角色/皮肤/分区/文件名 保存到用户选择的文件夹；
 // 之后查看原图、播放语音、拖出、复制都直接读本地文件，不再从服务器 / 网盘读取。
 const libraryDir = () => readSettings().libraryDir || '';
+const defaultLibraryDir = () => path.join(app.getPath('pictures'), 'CharaVault素材库');
 const hostKey = () => {
   try {
     return new URL(serverOrigin()).host.replace(/[^\w.-]+/g, '_');
@@ -212,7 +224,7 @@ function localPathFor(id) {
 }
 
 const sync = { running: false, again: false, total: 0, done: 0, downloaded: 0, moved: 0, failed: 0, current: '', lastAt: 0, error: '' };
-const syncState = () => ({ ...sync, libraryDir: libraryDir(), autoSync: !!readSettings().autoSync, synced: libraryDir() ? Object.keys(loadIndex()).length : 0 });
+const syncState = () => ({ ...sync, libraryDir: libraryDir(), defaultDir: defaultLibraryDir(), autoSync: !!readSettings().autoSync, synced: libraryDir() ? Object.keys(loadIndex()).length : 0 });
 const emitSync = () => win && !win.isDestroyed() && win.webContents.send('cv:sync', syncState());
 
 async function downloadTo(id, dest) {
@@ -225,7 +237,9 @@ async function downloadTo(id, dest) {
 }
 
 async function syncNow() {
-  if (!libraryDir() || !serverOrigin()) return syncState();
+  if (!serverOrigin()) return syncState();
+  // 还没选文件夹时，使用默认位置（图片\CharaVault素材库），点下载即可开始
+  if (!libraryDir()) (writeSettings({ libraryDir: defaultLibraryDir() }), (index = null));
   if (sync.running) return (sync.again = true), syncState();
   Object.assign(sync, { running: true, again: false, total: 0, done: 0, downloaded: 0, moved: 0, failed: 0, current: '', error: '' });
   emitSync();
@@ -303,7 +317,12 @@ ipcMain.handle('cv:sync-choose', async (e) => {
   index = null;
   return syncState();
 });
-ipcMain.handle('cv:sync-open', (e) => fromServer(e) && libraryDir() && shell.openPath(libraryDir()));
+ipcMain.handle('cv:sync-open', (e) => {
+  if (!fromServer(e)) return;
+  const d = libraryDir() || defaultLibraryDir();
+  fs.mkdirSync(d, { recursive: true });
+  return shell.openPath(d);
+});
 
 // 鼠标按下时预先下载，真正拖动时就能立刻开始
 ipcMain.on('cv:prefetch', (e, items) => {
@@ -361,6 +380,15 @@ ipcMain.handle('cv:reveal', async (e, item) => {
 });
 
 ipcMain.handle('cv:info', () => ({ version: app.getVersion(), server: serverUrl(), platform: process.platform }));
+// 网页切换深色 / 浅色时，同步窗口按钮颜色与云母色调
+ipcMain.on('cv:theme', (e, dark) => {
+  if (!win || win.isDestroyed()) return;
+  dark = !!dark;
+  if (readSettings().dark !== dark) writeSettings({ dark });
+  nativeTheme.themeSource = dark ? 'dark' : 'light';
+  if (!isMac) win.setTitleBarOverlay(overlay(dark));
+  if (!canMica) win.setBackgroundColor(dark ? '#0d0e12' : '#f5f5f8');
+});
 ipcMain.on('cv:change-server', () => loadSetup());
 
 // 设置页：测试并保存服务器地址

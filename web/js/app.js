@@ -3,7 +3,7 @@ import {
   fmtSize, fmtDur, fmtDate, timeAgo, thumbUrl, fileUrl, KIND_ICON, KIND_NAME, CHAR_SECTIONS, IP_SECTIONS, SECTION_NAME,
   coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta,
 } from './lib.js';
-import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox } from './dialogs.js';
+import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers } from './dialogs.js';
 
 /* ================= 状态 ================= */
 export const S = {
@@ -43,7 +43,7 @@ async function copySelected(ids = [...S.sel]) {
 export function syncMiniHtml() {
   const st = S.sync;
   if (!DESK || !st) return '';
-  if (!st.libraryDir) return `<div class="row"><span>${icon('download', 'sm')}本地素材库</span><a style="color:var(--accent);cursor:pointer" data-act="local">去设置</a></div>`;
+  if (!st.libraryDir) return `<div class="row"><span>${icon('download', 'sm')}本地素材库</span><a style="color:var(--accent);cursor:pointer" data-act="local">一键下载</a></div>`;
   const text = st.running ? `下载中 ${st.done}/${st.total}` : st.error ? '<span style="color:var(--danger)">同步失败</span>' : `${st.synced} 个已下载`;
   return `<div class="row" data-act="local" style="cursor:pointer"><span>${icon('download', 'sm')}本地素材库</span><span>${text}</span></div>
     ${st.running && st.total ? `<div class="bar"><i style="width:${((st.done / st.total) * 100).toFixed(1)}%"></i></div>` : ''}`;
@@ -56,9 +56,12 @@ if (DESK) {
     const box = document.getElementById('sync-mini');
     if (box) box.innerHTML = syncMiniHtml();
     window.dispatchEvent(new CustomEvent('cv:sync', { detail: st }));
+    if (wasRunning && !st.running && st.error) toast('本地下载失败：' + st.error, 'err', 6000);
     if (wasRunning && !st.running && (st.downloaded || st.moved)) toast(`本地素材库已更新：下载 ${st.downloaded} 个${st.moved ? `，移动 ${st.moved} 个` : ''}${st.failed ? `，${st.failed} 个失败` : ''}`);
   });
-  document.documentElement.classList.add('desktop');
+  document.documentElement.classList.add('desktop', 'plat-' + DESK.platform);
+  if (DESK.mica) document.documentElement.classList.add('mica');
+  DESK.setTheme?.(document.documentElement.dataset.theme === 'dark');
 }
 const PAGE = 120;
 
@@ -104,7 +107,7 @@ async function boot() {
   if (DESK?.syncState) {
     S.sync = await DESK.syncState();
     renderSide();
-    if (S.sync.autoSync && S.sync.libraryDir) DESK.syncNow();
+    if (S.sync.autoSync) DESK.syncNow();
   }
   handleCallbackParams();
 }
@@ -245,7 +248,7 @@ export async function loadItems({ append = false, keepSel = false } = {}) {
 export const refresh = debounce(async () => {
   await loadLibrary();
   await loadItems({ keepSel: true });
-  if (S.sync?.autoSync && S.sync.libraryDir) autoSync();
+  if (S.sync?.autoSync) autoSync();
 }, 350);
 // 其他设备上传 / 修改后，自动把新文件下载到本地（稍等几秒，合并连续的变动）
 const autoSync = debounce(() => DESK?.syncNow(), 4000);
@@ -415,6 +418,7 @@ function renderTop() {
       <div class="title"><span data-title></span><span class="n" data-n></span></div>
       <div class="spacer"></div>
       <label class="search">${icon('search', 'sm')}<input class="input" placeholder="搜索名称、标签、角色、备注…" data-search><span class="kbd">/</span></label>
+      <button class="xfer hidden" id="xfer" data-act="xfer" title="传输列表"></button>
       <button class="btn primary" data-act="upload">${icon('upload')}<span class="hide-m">上传</span></button>`;
     const inp = $('[data-search]', el);
     inp.oninput = debounce(() => {
@@ -1545,6 +1549,7 @@ const actions = {
   'new-cat': () => categoryModal(),
   settings: () => settingsModal(),
   local: () => settingsModal('local'),
+  xfer: () => toggleTransfers(),
   bind: () => settingsModal('baidu'),
   import: () => baiduImport(),
   nav: () => $('.app').classList.toggle('nav-open'),
@@ -1568,6 +1573,7 @@ export function setTheme(t) {
   localStorage.setItem('cv-theme', t);
   const real = t === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t;
   document.documentElement.dataset.theme = real;
+  DESK?.setTheme?.(real === 'dark');
   $('meta[name=theme-color]').content = real === 'dark' ? '#0d0e12' : '#f5f5f8';
   renderSide();
 }

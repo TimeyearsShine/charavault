@@ -123,7 +123,6 @@ function pickCategory(file, catVal) {
 /* ---- 上传队列 ---- */
 const queue = [];
 let running = 0;
-let panel = null;
 let hideTimer = null;
 
 function enqueue(file, opts) {
@@ -176,44 +175,108 @@ async function runJob(job) {
 
 const STATUS = { wait: '等待中', prep: '正在读取…', up: '上传中', sync: '正在写入百度网盘…', done: '完成', err: '失败' };
 
-function renderQueue() {
-  if (!queue.length) return;
+/* ---- 传输中心：顶栏按钮 + 下拉列表（上传队列、本地下载进度），不遮挡内容 ---- */
+let popOpen = false;
+const ringSvg = (p) => {
+  const c = 2 * Math.PI * 9;
+  return `<svg class="ring" viewBox="0 0 22 22"><circle cx="11" cy="11" r="9"/><circle class="fg" cx="11" cy="11" r="9" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - Math.min(1, Math.max(0, p)))}"/></svg>`;
+};
+
+export function renderTransfers() {
+  const btn = document.getElementById('xfer');
+  if (!btn) return;
   const done = queue.filter((j) => j.status === 'done').length;
   const err = queue.filter((j) => j.status === 'err').length;
   const active = queue.length - done - err;
-  if (!panel) {
-    panel = h(`<div class="uploads"><div class="uploads-h"><span></span><button class="icon-btn" data-close>${icon('x')}</button></div><div class="uploads-list"></div></div>`);
-    $('[data-close]', panel).onclick = () => {
-      if (active && !confirm('仍有文件在上传，关闭面板不会中断上传。确定关闭？')) return;
-      panel.remove();
-      panel = null;
-      if (!active) queue.length = 0;
-    };
-    document.body.append(panel);
-  }
-  $('.uploads-h span', panel).innerHTML = active ? `${icon('loader', 'sm spin')} 正在上传 ${done}/${queue.length}` : `上传完成 ${done} 项${err ? `，<span style="color:var(--danger)">${err} 项失败</span>` : ''}`;
-  $('.uploads-list', panel).innerHTML = queue
-    .map((j, i) => `<div class="up-item" data-j="${i}"><div class="th" style="${j.thumbUrl ? `background-image:url(${j.thumbUrl})` : ''}">${j.thumbUrl ? '' : esc((j.file.name.split('.').pop() || '').slice(0, 4))}</div>
-      <div class="info"><div class="nm">${esc(j.file.name)}</div><div class="st ${j.status === 'err' ? 'err' : j.status === 'done' ? 'ok' : ''}">${esc(j.status === 'err' ? j.error : STATUS[j.status])}${j.status === 'up' ? ` ${Math.round(j.progress * 100)}%` : ''}</div>
-      ${['up', 'sync'].includes(j.status) ? `<div class="bar"><i style="width:${j.progress * 100}%"></i></div>` : ''}</div></div>`)
-    .join('');
-  clearTimeout(hideTimer);
-  if (!active && !err)
-    hideTimer = setTimeout(() => {
-      panel?.remove();
-      panel = null;
-      queue.length = 0;
-    }, 3500);
+  const sy = S.sync && S.sync.running ? S.sync : null;
+  const upP = queue.length ? queue.reduce((n, j) => n + (j.status === 'done' || j.status === 'err' ? 1 : j.progress || 0), 0) / queue.length : 0;
+  const syP = sy && sy.total ? sy.done / sy.total : 0;
+  const busy = active > 0 || !!sy;
+  const show = busy || queue.length || popOpen;
+  btn.classList.toggle('hidden', !show);
+  btn.classList.toggle('busy', busy);
+  btn.classList.toggle('err', !busy && err > 0);
+  let label;
+  if (active) label = `上传 ${done}/${queue.length}`;
+  else if (sy) label = sy.total ? `下载 ${sy.done}/${sy.total}` : '准备下载…';
+  else if (err) label = `${err} 项失败`;
+  else label = '已完成';
+  btn.innerHTML = (busy ? ringSvg(active ? upP : syP) : icon(err ? 'alert' : 'check', 'sm')) + `<span>${label}</span>`;
+  if (popOpen) renderPop();
 }
 
-function updateJob(job) {
-  const el = panel && $(`[data-j="${queue.indexOf(job)}"]`, panel);
-  if (!el) return renderQueue();
-  const st = $('.st', el);
-  st.textContent = STATUS[job.status] + (job.status === 'up' ? ` ${Math.round(job.progress * 100)}%` : '');
-  const bar = $('.bar i', el);
-  if (bar) bar.style.width = job.progress * 100 + '%';
-  else renderQueue();
+function renderPop() {
+  let pop = document.getElementById('xfer-pop');
+  const btn = document.getElementById('xfer');
+  if (!pop) {
+    pop = h('<div class="xfer-pop" id="xfer-pop"></div>');
+    document.body.append(pop);
+    setTimeout(() => document.addEventListener('pointerdown', function off(e) {
+      if (!pop.contains(e.target) && !e.target.closest('#xfer')) {
+        closePop();
+        document.removeEventListener('pointerdown', off);
+      }
+    }), 0);
+  }
+  const r = btn.getBoundingClientRect();
+  pop.style.top = r.bottom + 8 + 'px';
+  pop.style.right = Math.max(8, innerWidth - r.right) + 'px';
+  const sy = S.sync;
+  const done = queue.filter((j) => j.status === 'done').length;
+  const err = queue.filter((j) => j.status === 'err').length;
+  pop.innerHTML = `
+    ${sy && (sy.running || sy.lastAt || sy.error) ? `<div class="xp-sec"><div class="xp-h">${icon('download', 'sm')}<b>本地素材库</b><span class="muted">${
+      sy.running ? (sy.total ? `${sy.done}/${sy.total}` : '获取列表…') : sy.error ? '' : '已完成'}</span></div>
+      ${sy.running ? `<div class="bar"><i style="width:${sy.total ? (sy.done / sy.total) * 100 : 3}%"></i></div><div class="xp-sub">${esc((sy.current || '').split('/').pop() || '正在准备…')}</div>`
+        : sy.error ? `<div class="xp-sub" style="color:var(--danger)">${esc(sy.error)}</div>`
+        : `<div class="xp-sub">下载 ${sy.downloaded} 个，移动 ${sy.moved} 个${sy.failed ? `，${sy.failed} 个失败` : ''}</div>`}</div>` : ''}
+    ${queue.length ? `<div class="xp-sec"><div class="xp-h">${icon('upload', 'sm')}<b>上传</b><span class="muted">${done}/${queue.length}${err ? ` · <span style="color:var(--danger)">${err} 失败</span>` : ''}</span>
+      ${queue.length === done + err ? '<button class="btn ghost sm" data-clear>清除</button>' : ''}</div>
+      <div class="uploads-list">${queue.map((j, i) => `<div class="up-item" data-j="${i}"><div class="th" style="${j.thumbUrl ? `background-image:url(${j.thumbUrl})` : ''}">${j.thumbUrl ? '' : esc((j.file.name.split('.').pop() || '').slice(0, 4))}</div>
+        <div class="info"><div class="nm">${esc(j.file.name)}</div><div class="st ${j.status === 'err' ? 'err' : j.status === 'done' ? 'ok' : ''}">${esc(j.status === 'err' ? j.error : STATUS[j.status])}${j.status === 'up' ? ` ${Math.round(j.progress * 100)}%` : ''}</div>
+        ${['up', 'sync'].includes(j.status) ? `<div class="bar"><i style="width:${j.progress * 100}%"></i></div>` : ''}</div></div>`).join('')}</div></div>` : ''}
+    ${!queue.length && !(sy && (sy.running || sy.lastAt || sy.error)) ? '<div class="xp-sub" style="padding:14px">没有进行中的传输</div>' : ''}`;
+  pop.querySelector('[data-clear]')?.addEventListener('click', () => {
+    queue.length = 0;
+    renderTransfers();
+  });
+}
+function closePop() {
+  popOpen = false;
+  document.getElementById('xfer-pop')?.remove();
+  renderTransfers();
+}
+export function toggleTransfers() {
+  if (popOpen) return closePop();
+  popOpen = true;
+  renderTransfers();
+}
+window.addEventListener('cv:sync', () => renderTransfers());
+
+function renderQueue() {
+  const done = queue.filter((j) => j.status === 'done').length;
+  const err = queue.filter((j) => j.status === 'err').length;
+  const active = queue.length - done - err;
+  clearTimeout(hideTimer);
+  // 全部成功后几秒自动清空；有失败则保留，点开可查看
+  if (queue.length && !active && !err && !popOpen)
+    hideTimer = setTimeout(() => {
+      if (!popOpen && queue.every((j) => j.status === 'done')) queue.length = 0;
+      renderTransfers();
+    }, 4000);
+  if (queue.length && !active) {
+    const fails = queue.filter((j) => j.status === 'err' && !j.told);
+    fails.forEach((j) => (j.told = true));
+    if (fails.length) toast(`${fails.length} 个文件上传失败：${fails[0].error}`, 'err', 5000);
+  }
+  renderTransfers();
+}
+
+let lastPaint = 0;
+function updateJob() {
+  if (Date.now() - lastPaint < 200) return;
+  lastPaint = Date.now();
+  renderTransfers();
 }
 
 window.addEventListener('beforeunload', (e) => {
@@ -568,8 +631,8 @@ async function renderLocalTab(el, m) {
     el.innerHTML = `
       <div class="notice" style="margin-bottom:6px">把素材一次性下载到电脑上的文件夹，之后查看原图、播放语音、拖出、复制都直接读本地文件，不再从服务器或百度网盘读取。
         文件按 <code>作品/角色/皮肤/分区/文件名</code> 整理，也可以直接在资源管理器里使用。</div>
-      <div class="setting-row"><div class="t"><b>本地文件夹</b><small>${st.libraryDir ? esc(st.libraryDir) : '还没有选择'}</small></div>
-        <div style="display:flex;gap:6px">${st.libraryDir ? `<button class="btn sm" data-open>${icon('folder', 'sm')}打开</button>` : ''}<button class="btn sm" data-choose>${icon('folder', 'sm')}${st.libraryDir ? '更换' : '选择文件夹'}</button></div></div>
+      <div class="setting-row"><div class="t"><b>本地文件夹</b><small>${st.libraryDir ? esc(st.libraryDir) : `默认：${esc(st.defaultDir || '')}`}</small></div>
+        <div style="display:flex;gap:6px"><button class="btn sm" data-open>${icon('folder', 'sm')}打开</button><button class="btn sm" data-choose>${icon('edit', 'sm')}更换</button></div></div>
       <div class="setting-row"><div class="t"><b>自动下载</b><small>打开软件时、以及其他设备上传新素材后，自动下载到本地</small></div>
         <div class="seg">${[['on', '开启'], ['off', '关闭']].map(([k, n]) => `<button data-auto="${k}" class="${st.autoSync === (k === 'on') ? 'on' : ''}">${n}</button>`).join('')}</div></div>
       <div class="setting-row"><div class="t"><b>一键下载全部素材</b><small>${
@@ -578,17 +641,22 @@ async function renderLocalTab(el, m) {
         : st.lastAt ? `上次完成：下载 ${st.downloaded} 个，移动 ${st.moved} 个${st.failed ? `，${st.failed} 个失败` : ''}；本地共 ${st.synced} 个`
         : `本地已有 ${st.synced} 个`}</small>
         ${st.running ? `<div class="bar" style="margin-top:8px"><i style="width:${pct}%"></i></div>` : ''}</div>
-        <button class="btn primary sm" data-now ${st.running || !st.libraryDir ? 'disabled' : ''}>${icon(st.running ? 'loader' : 'download', st.running ? 'sm spin' : 'sm')}${st.running ? `${pct}%` : '立即下载'}</button></div>
+        <button class="btn primary sm" data-now ${st.running ? 'disabled' : ''}>${icon(st.running ? 'loader' : 'download', st.running ? 'sm spin' : 'sm')}${st.running ? `${pct}%` : '立即下载'}</button></div>
       <p class="muted" style="font-size:12px;margin:10px 0 0">已经下载过的文件不会重复下载；在网页里改了名字、分区或皮肤，本地文件会自动移动到新位置。删除素材时本地文件会保留。</p>`;
     $('[data-choose]', el).onclick = async () => draw(await D.syncChoose());
     $('[data-open]', el)?.addEventListener('click', () => D.syncOpen());
-    $('[data-auto]', el).forEach((b) => (b.onclick = async () => {
+    $$('[data-auto]', el).forEach((b) => (b.onclick = async () => {
       const st2 = await D.syncConfig({ autoSync: b.dataset.auto === 'on' });
       S.sync = st2;
       draw(st2);
-      if (st2.autoSync && st2.libraryDir) D.syncNow();
+      if (st2.autoSync) D.syncNow();
+      toast(st2.autoSync ? '已开启自动下载，正在下载…' : '已关闭自动下载');
     }));
-    $('[data-now]', el).onclick = () => D.syncNow();
+    $('[data-now]', el).onclick = (e) => {
+      e.currentTarget.disabled = true;
+      e.currentTarget.innerHTML = `${icon('loader', 'sm spin')}准备中…`;
+      D.syncNow();
+    };
   };
   const onSync = (e) => draw(e.detail);
   window.addEventListener('cv:sync', onSync);
@@ -598,10 +666,12 @@ async function renderLocalTab(el, m) {
 function renderAccount(el) {
   el.innerHTML = `<div class="setting-row"><div class="t"><b>${esc(S.me.username)}</b><small>在任意设备打开本站并登录即可同步素材库</small></div>
       <button class="btn sm" data-logout>${icon('logout', 'sm')}退出登录</button></div>
+    ${window.cvDesktop ? `<div class="setting-row"><div class="t"><b>服务器地址</b><small>${esc(location.origin)}</small></div><button class="btn sm" data-server>${icon('server', 'sm')}更换</button></div>` : ''}
     <div style="margin-top:14px;max-width:360px">
       <div class="field"><label>原密码</label><input class="input" type="password" data-o autocomplete="current-password"></div>
       <div class="field"><label>新密码</label><input class="input" type="password" data-p autocomplete="new-password"></div>
       <button class="btn" data-pw>修改密码</button></div>`;
+  $('[data-server]', el)?.addEventListener('click', () => window.cvDesktop.changeServer());
   $('[data-logout]', el).onclick = async () => {
     await api('/auth/logout', { method: 'POST' });
     location.reload();

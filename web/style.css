@@ -693,3 +693,43 @@ svg.i.lg { width: 22px; height: 22px; }
 .crop-loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 .crop-zoom { display: flex; align-items: center; gap: 10px; width: 280px; color: var(--muted); }
 .crop-zoom input { flex: 1; accent-color: var(--accent); }
+
+/* ---- 顶栏传输按钮 ---- */
+.xfer { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px 0 9px; border-radius: 10px; font-size: 12.5px; font-weight: 500;
+  color: var(--text-2); background: var(--bg-2); border: 1px solid var(--border); white-space: nowrap; font-variant-numeric: tabular-nums; animation: fade .2s; }
+.xfer:hover { border-color: var(--border-2); color: var(--text); }
+.xfer.busy { color: var(--text); }
+.xfer.err { color: var(--danger); }
+.xfer:not(.busy):not(.err) svg { color: var(--ok); }
+.xfer .ring { width: 18px; height: 18px; transform: rotate(-90deg); flex: none; }
+.xfer .ring circle { fill: none; stroke: var(--border-2); stroke-width: 3; }
+.xfer .ring .fg { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset .3s; }
+.xfer-pop { position: fixed; z-index: 120; width: 340px; max-height: min(460px, 70vh); overflow: auto; border-radius: 14px; background: var(--elev);
+  border: 1px solid var(--border-2); box-shadow: var(--shadow); animation: pop .16s var(--ease); padding: 4px; }
+.xp-sec { padding: 8px 8px 6px; }
+.xp-sec + .xp-sec { border-top: 1px solid var(--border); }
+.xp-h { display: flex; align-items: center; gap: 7px; font-size: 13px; margin-bottom: 6px; }
+.xp-h b { font-weight: 600; }
+.xp-h .muted { margin-left: auto; font-size: 12px; }
+.xp-h .btn { margin-left: 4px; }
+.xp-sub { font-size: 12px; color: var(--muted); margin-top: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xfer-pop .uploads-list { max-height: 300px; padding: 0; }
+
+/* ---- 桌面版：无边框窗口，顶栏即标题栏 ---- */
+html.desktop .topbar, html.desktop .brand, html.desktop .insp-head { -webkit-app-region: drag; user-select: none; }
+html.desktop .topbar :is(button, input, label, a, .search), html.desktop .insp-head button, html.desktop .brand button { -webkit-app-region: no-drag; }
+/* Windows：给右上角的系统按钮（约 138px）留位置 */
+html.plat-win32 .topbar { padding-right: 150px; }
+html.plat-win32 .app:has(.inspector:not(.closed):not(.multi)) .topbar { padding-right: 18px; }
+html.plat-win32 .insp-head { padding-right: 148px; }
+html.plat-win32 .xfer-pop { margin-top: 0; }
+/* macOS：给左上角红绿灯留位置 */
+html.plat-darwin .brand { padding-top: 46px; }
+
+/* 云母（Windows 11）：窗口背景透出系统材质，面板半透明 */
+html.mica, html.mica body { background: transparent; }
+html.mica .sidebar { background: color-mix(in srgb, var(--panel) 45%, transparent); border-right-color: var(--border); }
+html.mica .main { background: color-mix(in srgb, var(--bg) 72%, transparent); }
+html.mica .inspector { background: color-mix(in srgb, var(--panel) 70%, transparent); }
+html.mica .topbar { background: transparent; backdrop-filter: none; }
+html.mica .sec-h { background: transparent; }
