@@ -1,7 +1,7 @@
 import {
   icon, $, $$, esc, h, api, toast, showMenu, closeMenu, confirmDialog, promptDialog, debounce, seeded,
   fmtSize, fmtDur, fmtDate, timeAgo, thumbUrl, fileUrl, KIND_ICON, KIND_NAME, CHAR_SECTIONS, IP_SECTIONS, SECTION_NAME,
-  coverUrl, uploadCover, removeCover, pickImageFile, cropSquare,
+  coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta,
 } from './lib.js';
 import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox } from './dialogs.js';
 
@@ -39,8 +39,25 @@ async function copySelected(ids = [...S.sel]) {
     toast('复制失败：' + e.message, 'err');
   }
 }
+/* 桌面版本地素材库：同步状态 */
+export function syncMiniHtml() {
+  const st = S.sync;
+  if (!DESK || !st) return '';
+  if (!st.libraryDir) return `<div class="row"><span>${icon('download', 'sm')}本地素材库</span><a style="color:var(--accent);cursor:pointer" data-act="local">去设置</a></div>`;
+  const text = st.running ? `下载中 ${st.done}/${st.total}` : st.error ? '<span style="color:var(--danger)">同步失败</span>' : `${st.synced} 个已下载`;
+  return `<div class="row" data-act="local" style="cursor:pointer"><span>${icon('download', 'sm')}本地素材库</span><span>${text}</span></div>
+    ${st.running && st.total ? `<div class="bar"><i style="width:${((st.done / st.total) * 100).toFixed(1)}%"></i></div>` : ''}`;
+}
 if (DESK) {
   DESK.onToast((m) => toast(m, 'err'));
+  DESK.onSync?.((st) => {
+    const wasRunning = S.sync?.running;
+    S.sync = st;
+    const box = document.getElementById('sync-mini');
+    if (box) box.innerHTML = syncMiniHtml();
+    window.dispatchEvent(new CustomEvent('cv:sync', { detail: st }));
+    if (wasRunning && !st.running && (st.downloaded || st.moved)) toast(`本地素材库已更新：下载 ${st.downloaded} 个${st.moved ? `，移动 ${st.moved} 个` : ''}${st.failed ? `，${st.failed} 个失败` : ''}`);
+  });
   document.documentElement.classList.add('desktop');
 }
 const PAGE = 120;
@@ -61,9 +78,9 @@ const skinName = (sk) => (sk === 'base' || !sk ? '原皮' : skinById(sk)?.name |
 export function viewPreset(section) {
   const c = curChar();
   if (c) {
-    const sk = c.kind === 'sprite' ? 'base' : curSkin();
+    const sk = c.kind !== 'character' ? 'base' : curSkin();
     const who = c.name + (sk !== 'base' ? ` · ${skinName(sk)}` : '');
-    return { characterIds: [c.id], ipId: null, skinId: sk === 'base' ? null : sk, section: c.kind === 'sprite' ? undefined : section || 'auto', label: who + (section ? ` · ${SECTION_NAME[section]}` : '') };
+    return { characterIds: [c.id], ipId: null, skinId: sk === 'base' ? null : sk, section: c.kind !== 'character' ? undefined : section || 'auto', label: who + (section ? ` · ${SECTION_NAME[section]}` : '') };
   }
   if (S.view.type === 'ip') return { characterIds: [], ipId: S.view.id, section: section || 'other', label: (ipById(S.view.id)?.name || '') + ` · ${SECTION_NAME[section || 'other']}` };
   return null;
@@ -84,6 +101,11 @@ async function boot() {
   await Promise.all([loadLibrary(), loadBaidu()]);
   await loadItems();
   connectEvents();
+  if (DESK?.syncState) {
+    S.sync = await DESK.syncState();
+    renderSide();
+    if (S.sync.autoSync && S.sync.libraryDir) DESK.syncNow();
+  }
   handleCallbackParams();
 }
 
@@ -223,7 +245,10 @@ export async function loadItems({ append = false, keepSel = false } = {}) {
 export const refresh = debounce(async () => {
   await loadLibrary();
   await loadItems({ keepSel: true });
+  if (S.sync?.autoSync && S.sync.libraryDir) autoSync();
 }, 350);
+// 其他设备上传 / 修改后，自动把新文件下载到本地（稍等几秒，合并连续的变动）
+const autoSync = debounce(() => DESK?.syncNow(), 4000);
 
 function connectEvents() {
   const es = new EventSource('/api/events');
@@ -283,11 +308,11 @@ function navItem({ type, id, label, ico, count, drop, more, avatar, cls = '', ca
 }
 
 function charNav(c, cls) {
-  const skins = c.kind === 'sprite' ? [] : skinsOf(c.id);
+  const skins = c.kind !== 'character' ? [] : skinsOf(c.id);
   const here = S.view.type === 'character' && S.view.id === c.id;
   const item = navItem({
     type: 'character', id: c.id, label: c.name, count: c.count, drop: `character:${c.id}`, more: `char:${c.id}`, cls,
-    avatar: c.kind === 'sprite' ? `<span class="avatar sprite" style="background:${coverUrl('char', c) ? `url(${coverUrl('char', c)}) center/cover` : c.color};--c:${c.color}">${coverUrl('char', c) ? '' : icon('paw', 'sm')}</span>` : avatarHtml(c),
+    avatar: c.kind !== 'character' ? `<span class="avatar sprite" style="background:${coverUrl('char', c) ? `url(${coverUrl('char', c)}) center/cover` : c.color};--c:${c.color}">${coverUrl('char', c) ? '' : icon(kindMeta(c).icon, 'sm')}</span>` : avatarHtml(c),
   });
   if (!skins.length) return item;
   // 有皮肤时，在角色下列出「原皮」和各个皮肤
@@ -302,15 +327,14 @@ function charNav(c, cls) {
 function ipTree(ip) {
   const open = !S.collapsed.has(ip.id);
   const members = S.lib.characters.filter((c) => c.ipId === ip.id);
-  const chars = members.filter((c) => c.kind !== 'sprite');
-  const sprites = members.filter((c) => c.kind === 'sprite');
+  const of = (k) => members.filter((c) => (c.kind || 'character') === k);
   const total = members.reduce((s, c) => s + c.count, 0) + ip.ownCount;
   const ipIcon = coverUrl('ip', ip)
     ? `<span class="avatar square" style="background-image:url(${coverUrl('ip', ip)});--c:${ip.color}"></span>`
     : `<span class="avatar square" style="background:${ip.color}">${icon('layers', 'sm')}</span>`;
   return `${navItem({ type: 'ip', id: ip.id, label: ip.name, count: total, drop: `ip:${ip.id}`, more: `ip:${ip.id}`, avatar: ipIcon, caret: open, cls: 'ip-item' })}
-    ${open ? `<div class="tree">${chars.map((c) => charNav(c, 'child')).join('')}
-      ${sprites.length ? `<div class="side-sub-h child">精灵</div>${sprites.map((c) => charNav(c, 'child')).join('')}` : ''}
+    ${open ? `<div class="tree">${of('character').map((c) => charNav(c, 'child')).join('')}
+      ${['sprite', 'scene'].map((k) => (of(k).length ? `<div class="side-sub-h child">${KIND_META[k].name}</div>${of(k).map((c) => charNav(c, 'child')).join('')}` : '')).join('')}
       ${members.length ? '' : `<button class="nav-item child" data-act="new-char-in" data-ip="${ip.id}">${icon('plus', 'sm')}<span class="label muted">添加角色</span></button>`}</div>` : ''}`;
 }
 
@@ -359,6 +383,7 @@ function renderSide() {
           !b.enabled ? (b.isAdmin ? '<a style="color:var(--accent);cursor:pointer" data-act="bind">去配置</a>' : '<span class="muted">未启用</span>') : b.bound ? (b.total ? `${fmtSize(b.used)} / ${fmtSize(b.total)}` : '已绑定') : '<a style="color:var(--accent);cursor:pointer" data-act="bind">去绑定</a>'
         }</span></div>
         ${b.bound && b.total ? `<div class="bar"><i style="width:${Math.min(100, (b.used / b.total) * 100).toFixed(1)}%"></i></div>` : ''}
+        ${DESK ? `<div id="sync-mini">${syncMiniHtml()}</div>` : ''}
       </div>
       <div class="user-row">
         <span class="avatar">${esc(S.me.username.slice(0, 1).toUpperCase())}</span>
@@ -422,17 +447,18 @@ function renderHero() {
   if (S.view.type !== 'character') return (el.innerHTML = '');
   const c = charById(S.view.id);
   if (!c) return (el.innerHTML = '');
-  const sprite = c.kind === 'sprite';
+  const sprite = c.kind !== 'character';
+  const km = kindMeta(c);
   const ip = ipById(c.ipId);
   const cover = coverUrl('char', c) || '';
   el.innerHTML = `<section class="hero">
     <div class="hero-bg" style="${cover ? `background-image:url(${cover})` : `background:${c.color}`}"></div>
     <div class="hero-body">
-      <div class="hero-cover" data-act="cover-char" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`}" title="更换封面">${cover ? '' : sprite ? icon('paw', 'lg') : esc(c.name.slice(0, 1))}<span class="cover-edit">${icon('image', 'sm')}${cover ? '更换封面' : '上传封面'}</span></div>
+      <div class="hero-cover" data-act="cover-char" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`}" title="更换封面">${cover ? '' : sprite ? icon(km.icon, 'lg') : esc(c.name.slice(0, 1))}<span class="cover-edit">${icon('image', 'sm')}${cover ? '更换封面' : '上传封面'}</span></div>
       <div class="hero-info">
         ${ip ? `<button class="crumb" data-view="ip" data-id="${ip.id}">${icon('layers', 'sm')}${esc(ip.name)}${icon('right', 'sm')}</button>` : ''}
-        <h2><span class="swatch" style="background:${c.color}"></span>${esc(c.name)}${sprite ? `<span class="chip kind-chip">${icon('paw', 'sm')}精灵</span>` : ''}</h2>
-        <div class="hero-desc ${c.description ? '' : 'ph'}">${c.description ? esc(c.description) : sprite ? '点击「编辑」写一下这只精灵的设定…' : '还没有写人设设定，点击「编辑」补充角色的性格、外貌、背景故事…'}</div>
+        <h2><span class="swatch" style="background:${c.color}"></span>${esc(c.name)}${sprite ? `<span class="chip kind-chip">${icon(km.icon, 'sm')}${km.name}</span>` : ''}</h2>
+        <div class="hero-desc ${c.description ? '' : 'ph'}">${c.description ? esc(c.description) : sprite ? `点击「编辑」写一下这个${km.name}的设定…` : '还没有写人设设定，点击「编辑」补充角色的性格、外貌、背景故事…'}</div>
         <div class="hero-stats"><span class="chip">${icon('grid', 'sm')}${c.count} 个素材</span><span class="chip">${icon('clock', 'sm')}更新于 ${timeAgo(c.updatedAt)}</span></div>
       </div>
       <div class="hero-actions">
@@ -446,8 +472,7 @@ function renderIpHero(el) {
   const ip = ipById(S.view.id);
   if (!ip) return (el.innerHTML = '');
   const members = S.lib.characters.filter((c) => c.ipId === ip.id);
-  const nChar = members.filter((c) => c.kind !== 'sprite').length;
-  const nSprite = members.length - nChar;
+  const nOf = (k) => members.filter((c) => (c.kind || 'character') === k).length;
   const cover = coverUrl('ip', ip) || '';
   el.innerHTML = `<section class="hero">
     <div class="hero-bg" style="${cover ? `background-image:url(${cover})` : `background:${ip.color}`}"></div>
@@ -457,11 +482,12 @@ function renderIpHero(el) {
         <div class="crumb static">${icon('layers', 'sm')}作品 IP</div>
         <h2><span class="swatch" style="background:${ip.color}"></span>${esc(ip.name)}</h2>
         <div class="hero-desc ${ip.description ? '' : 'ph'}">${ip.description ? esc(ip.description) : '点击「编辑」写一下这个作品的世界观、简介…'}</div>
-        <div class="hero-stats"><span class="chip">${icon('users', 'sm')}${nChar} 个角色</span><span class="chip">${icon('paw', 'sm')}${nSprite} 只精灵</span><span class="chip">${icon('mountain', 'sm')}${ip.ownCount} 个公共素材</span></div>
+        <div class="hero-stats"><span class="chip">${icon('users', 'sm')}${nOf('character')} 个角色</span><span class="chip">${icon('paw', 'sm')}${nOf('sprite')} 只精灵</span><span class="chip">${icon('mountain', 'sm')}${nOf('scene')} 个场景</span><span class="chip">${icon('mountain', 'sm')}${ip.ownCount} 个公共素材</span></div>
       </div>
       <div class="hero-actions">
         <button class="btn sm" data-act="new-char-in" data-ip="${ip.id}">${icon('plus', 'sm')}角色</button>
         <button class="btn sm" data-act="new-sprite-in" data-ip="${ip.id}">${icon('plus', 'sm')}精灵</button>
+        <button class="btn sm" data-act="new-scene-in" data-ip="${ip.id}">${icon('plus', 'sm')}场景</button>
         <button class="icon-btn" data-act="edit-ip" title="编辑">${icon('edit')}</button>
       </div>
     </div></section>`;
@@ -568,9 +594,9 @@ function skinTabsHtml(c) {
 function memberCard(c) {
   const cv = coverUrl('char', c);
   const cover = cv ? `background-image:url(${cv})` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`;
-  const nSkin = c.kind === 'sprite' ? 0 : skinsOf(c.id).length;
+  const nSkin = c.kind !== 'character' ? 0 : skinsOf(c.id).length;
   return `<button class="member" data-view="character" data-id="${c.id}" data-drop="character:${c.id}" style="--c:${c.color}">
-    <div class="m-cover" style="${cover}">${cv ? '' : c.kind === 'sprite' ? icon('paw', 'lg') : `<b>${esc(c.name.slice(0, 1))}</b>`}
+    <div class="m-cover" style="${cover}">${cv ? '' : c.kind !== 'character' ? icon(kindMeta(c).icon, 'lg') : `<b>${esc(c.name.slice(0, 1))}</b>`}
       <span class="m-badge">${c.count}</span>${nSkin ? `<span class="m-skins">${icon('sparkle', 'sm')}${nSkin + 1}</span>` : ''}</div>
     <div class="m-name">${esc(c.name)}</div></button>`;
 }
@@ -584,7 +610,7 @@ export function renderGrid() {
   const c = curChar();
 
   // 角色文件夹：固定分区
-  if (c && c.kind !== 'sprite' && !S.q) {
+  if (c && c.kind === 'character' && !S.q) {
     const sk = curSkin();
     const inSkin = S.items.filter((a) => (a.skinId || 'base') === sk);
     const by = (k) => inSkin.filter((a) => (CHAR_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k);
@@ -592,21 +618,21 @@ export function renderGrid() {
     return;
   }
   // 精灵：直接放图
-  if (c && c.kind === 'sprite' && !S.q) {
-    el.innerHTML = sectionHtml('', '全部图片', 'paw', S.items, width, '把这只精灵的图片直接拖进来即可');
+  if (c && c.kind !== 'character' && !S.q) {
+    el.innerHTML = sectionHtml('', '全部图片', kindMeta(c).icon, S.items, width, `把「${c.name}」的图片直接拖进来即可`);
     return;
   }
   // 作品 IP：角色、精灵、公共素材
   if (S.view.type === 'ip' && !S.q) {
     const members = S.lib.characters.filter((x) => x.ipId === S.view.id);
-    const chars = members.filter((x) => x.kind !== 'sprite');
-    const sprites = members.filter((x) => x.kind === 'sprite');
     const by = (k) => S.items.filter((a) => (IP_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k);
-    el.innerHTML = `
-      <section class="folder-sec"><div class="sec-h"><span class="sec-ic">${icon('users', 'sm')}</span><b>角色</b><span class="n">${chars.length || ''}</span></div>
-        <div class="member-grid">${chars.map(memberCard).join('')}<button class="member add" data-act="new-char-in" data-ip="${S.view.id}"><div class="m-cover">${icon('plus', 'lg')}</div><div class="m-info"><b>新建角色</b><span>四视图、表情差分、语音…</span></div></button></div></section>
-      <section class="folder-sec"><div class="sec-h"><span class="sec-ic">${icon('paw', 'sm')}</span><b>精灵</b><span class="n">${sprites.length || ''}</span></div>
-        <div class="member-grid">${sprites.map(memberCard).join('')}<button class="member add" data-act="new-sprite-in" data-ip="${S.view.id}"><div class="m-cover">${icon('plus', 'lg')}</div><div class="m-info"><b>新建精灵</b><span>直接放图，无需分区</span></div></button></div></section>
+    const group = (k) => {
+      const list = members.filter((x) => (x.kind || 'character') === k);
+      const m = KIND_META[k];
+      return `<section class="folder-sec"><div class="sec-h"><span class="sec-ic">${icon(k === 'character' ? 'users' : m.icon, 'sm')}</span><b>${m.name}</b><span class="n">${list.length || ''}</span></div>
+        <div class="member-grid">${list.map(memberCard).join('')}<button class="member add" data-act="new-${k === 'character' ? 'char' : k}-in" data-ip="${S.view.id}"><div class="m-cover">${icon('plus', 'lg')}</div><div class="m-info"><b>新建${m.name}</b><span>${m.hint}</span></div></button></div></section>`;
+    };
+    el.innerHTML = group('character') + group('sprite') + group('scene') + `
       ${IP_SECTIONS.map(([k, n, ic]) => sectionHtml(k, n, ic, by(k), width)).join('')}`;
     return;
   }
@@ -779,13 +805,13 @@ function catMenu(anchor, current, onPick) {
 /** 素材可选的分区：属于普通角色 → 角色分区；只属于作品 → 作品分区；精灵没有分区 */
 /** 素材所属角色有皮肤时，可选：原皮 + 各皮肤 */
 function skinOpts(a) {
-  const c = a.characterIds.map(charById).find((x) => x && x.kind !== 'sprite' && skinsOf(x.id).length);
+  const c = a.characterIds.map(charById).find((x) => x && x.kind === 'character' && skinsOf(x.id).length);
   return c ? [['base', '原皮'], ...skinsOf(c.id).map((k) => [k.id, k.name])] : null;
 }
 
 function secOpts(a) {
   const chars = a.characterIds.map(charById).filter(Boolean);
-  if (chars.some((c) => c.kind !== 'sprite')) return CHAR_SECTIONS;
+  if (chars.some((c) => c.kind === 'character')) return CHAR_SECTIONS;
   if (!chars.length && a.ipId) return IP_SECTIONS;
   return null;
 }
@@ -959,7 +985,7 @@ function bindInspector(el, a) {
     const c = curChar();
     if (c) {
       const sk = curSkin();
-      if (sk === 'base' || c.kind === 'sprite') return go('char', c, c.name);
+      if (sk === 'base' || c.kind !== 'character') return go('char', c, c.name);
       return showMenu(e.currentTarget, [
         { header: '设为谁的封面？' },
         { label: `角色「${c.name}」`, html: avatarHtml(c), onClick: () => go('char', c, c.name) },
@@ -997,10 +1023,10 @@ function renderFolderInfo(el) {
   if (!f) return el.classList.add('closed');
   el.classList.remove('closed');
   const size = S.items.reduce((s, a) => s + a.size, 0);
-  const typeName = isIp ? '作品 IP' : f.kind === 'sprite' ? '精灵' : '角色';
+  const typeName = isIp ? '作品 IP' : kindMeta(f).name;
   const ip = !isIp && ipById(f.ipId);
   let breakdown = '';
-  if (!isIp && f.kind !== 'sprite') {
+  if (!isIp && f.kind === 'character') {
     const sks = skinsOf(f.id);
     const skinRows = sks.length
       ? `<div class="insp-sec"><h4>皮肤</h4><div class="sec-list">${[['base', '原皮'], ...sks.map((k) => [k.id, k.name])].map(([id, n]) => `<button class="sec-row ${curSkin() === id ? 'cur' : ''}" data-skin-tab="${id}">${icon(id === 'base' ? 'user' : 'sparkle', 'sm')}<span>${esc(n)}</span><b>${S.items.filter((a) => (a.skinId || 'base') === id).length}</b></button>`).join('')}</div></div>`
@@ -1011,7 +1037,7 @@ function renderFolderInfo(el) {
     breakdown += `<div class="sec-list">${CHAR_SECTIONS.map(([k, n, ic]) => `<button class="sec-row" data-jump="${k}">${icon(ic, 'sm')}<span>${n}</span><b>${cnt(k)}</b></button>`).join('')}</div></div>`;
   } else if (isIp) {
     const members = S.lib.characters.filter((c) => c.ipId === f.id);
-    breakdown = `<div class="insp-sec"><h4>成员</h4><div class="sec-list">${members.map((c) => `<button class="sec-row" data-view="character" data-id="${c.id}">${icon(c.kind === 'sprite' ? 'paw' : 'user', 'sm')}<span>${esc(c.name)}</span><b>${c.count}</b></button>`).join('') || '<span class="muted" style="font-size:12.5px">还没有角色或精灵</span>'}</div></div>`;
+    breakdown = `<div class="insp-sec"><h4>成员</h4><div class="sec-list">${members.map((c) => `<button class="sec-row" data-view="character" data-id="${c.id}">${icon(kindMeta(c).icon, 'sm')}<span>${esc(c.name)}</span><b>${c.count}</b></button>`).join('') || '<span class="muted" style="font-size:12.5px">还没有角色、精灵或场景</span>'}</div></div>`;
   }
   el.innerHTML = `<div class="insp-head"><b>${typeName}信息</b><button class="icon-btn" data-fi="edit" title="编辑">${icon('edit')}</button></div>
     <div class="insp-body">
@@ -1423,6 +1449,7 @@ function ipItemMenu(anchor, id) {
   showMenu(anchor, [
     { label: '新建角色', icon: 'user', onClick: () => characterModal(null, { ipId: id, kind: 'character' }) },
     { label: '新建精灵', icon: 'paw', onClick: () => characterModal(null, { ipId: id, kind: 'sprite' }) },
+    { label: '新建场景', icon: 'mountain', onClick: () => characterModal(null, { ipId: id, kind: 'scene' }) },
     '-',
     { label: '编辑作品', icon: 'edit', onClick: () => ipModal(ip) },
     {
@@ -1440,7 +1467,7 @@ function ipItemMenu(anchor, id) {
 
 function charItemMenu(anchor, id) {
   const c = charById(id);
-  const what = c.kind === 'sprite' ? '精灵' : '角色';
+  const what = kindMeta(c).name;
   showMenu(anchor, [
     { label: `编辑${what}`, icon: 'edit', onClick: () => characterModal(c) },
     { label: '上传', icon: 'upload', onClick: () => (setView({ type: 'character', id }), actions.upload()) },
@@ -1492,9 +1519,11 @@ const actions = {
       { label: '新建作品 IP', icon: 'layers', onClick: () => ipModal() },
       { label: '新建角色', icon: 'user', onClick: () => characterModal(null, { ipId: S.view.type === 'ip' ? S.view.id : curChar()?.ipId, kind: 'character' }) },
       { label: '新建精灵', icon: 'paw', onClick: () => characterModal(null, { ipId: S.view.type === 'ip' ? S.view.id : curChar()?.ipId, kind: 'sprite' }) },
+      { label: '新建场景', icon: 'mountain', onClick: () => characterModal(null, { ipId: S.view.type === 'ip' ? S.view.id : curChar()?.ipId, kind: 'scene' }) },
     ]),
   'new-char-in': (btn) => characterModal(null, { ipId: Number(btn.dataset.ip), kind: 'character' }),
   'new-sprite-in': (btn) => characterModal(null, { ipId: Number(btn.dataset.ip), kind: 'sprite' }),
+  'new-scene-in': (btn) => characterModal(null, { ipId: Number(btn.dataset.ip), kind: 'scene' }),
   'edit-ip': () => ipModal(ipById(S.view.id)),
   'cover-char': (el) => coverMenu(el, 'char', curChar(), curChar().name),
   'cover-ip': (el) => coverMenu(el, 'ip', ipById(S.view.id), ipById(S.view.id).name),
@@ -1515,6 +1544,7 @@ const actions = {
   'edit-char': () => characterModal(charById(S.view.id)),
   'new-cat': () => categoryModal(),
   settings: () => settingsModal(),
+  local: () => settingsModal('local'),
   bind: () => settingsModal('baidu'),
   import: () => baiduImport(),
   nav: () => $('.app').classList.toggle('nav-open'),

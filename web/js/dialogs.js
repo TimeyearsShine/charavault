@@ -1,6 +1,6 @@
 import {
   icon, $, $$, esc, h, api, toast, modal, confirmDialog, fmtSize, uploadXHR, analyzeFile, fileUrl, CATEGORY_ICONS, SWATCHES, CHAR_SECTIONS, IP_SECTIONS,
-  coverUrl, removeCover, pickImageFile,
+  coverUrl, removeCover, pickImageFile, KIND_META,
 } from './lib.js';
 import { S, charById, ipById, skinById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView, setCoverFrom } from './app.js';
 
@@ -14,7 +14,7 @@ function namePreview(preset, section) {
   const c = charById(preset?.characterIds?.[0]);
   const secName = (k) => [...CHAR_SECTIONS, ...IP_SECTIONS].find(([x]) => x === k)?.[1] || '其他';
   const skin = preset?.skinId ? skinById(preset.skinId)?.name : '';
-  if (c) return c.kind === 'sprite' ? `${c.name}_01` : `${c.name}${skin ? '_' + skin : ''}_${section === 'auto' ? '分区' : secName(section)}_01`;
+  if (c) return c.kind !== 'character' ? `${c.name}_01` : `${c.name}${skin ? '_' + skin : ''}_${section === 'auto' ? '分区' : secName(section)}_01`;
   if (preset?.ipId) return `${ipById(preset.ipId)?.name}_${secName(section)}_01`;
   return null;
 }
@@ -34,7 +34,7 @@ export function openUpload(files, preset) {
   let storage = defaultStorage();
   const chars = new Set(preset?.characterIds || []);
   const presetChar = charById(preset?.characterIds?.[0]);
-  const secList = presetChar && presetChar.kind !== 'sprite' ? CHAR_SECTIONS : !presetChar && preset?.ipId ? IP_SECTIONS : null;
+  const secList = presetChar && presetChar.kind === 'character' ? CHAR_SECTIONS : !presetChar && preset?.ipId ? IP_SECTIONS : null;
   const defaultCat = S.view.type === 'category' ? S.view.id : 'auto';
   const total = files.reduce((s, f) => s + f.size, 0);
 
@@ -239,11 +239,12 @@ export function characterModal(c, opts = {}) {
   let kind = c?.kind || opts.kind || 'character';
   let color = c?.color || SWATCHES[S.lib.characters.length % SWATCHES.length];
   const ipId = c ? c.ipId : opts.ipId ?? null;
-  const word = () => (kind === 'sprite' ? '精灵' : '角色');
+  const word = () => KIND_META[kind].name;
   const body = h(`<div>
     <div class="field"><label>类型</label><div class="seg" data-kind-seg>
-      <button data-k="character">${icon('user', 'sm')}角色<span class="muted" style="font-size:11.5px">· 四视图 / 表情差分 / 语音…</span></button>
-      <button data-k="sprite">${icon('paw', 'sm')}精灵<span class="muted" style="font-size:11.5px">· 直接放图</span></button></div></div>
+      <button data-k="character">${icon('user', 'sm')}角色</button>
+      <button data-k="sprite">${icon('paw', 'sm')}精灵</button>
+      <button data-k="scene">${icon('mountain', 'sm')}场景</button></div><small class="muted" data-kh style="font-size:12px"></small></div>
     <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:12px">
       <div class="field"><label data-nl>名称</label><input class="input" data-n value="${esc(c?.name || '')}" maxlength="40"></div>
       <div class="field"><label>所属作品 IP</label><select class="select" data-ip><option value="">不归属任何作品</option>
@@ -263,9 +264,10 @@ export function characterModal(c, opts = {}) {
     $$('[data-k]', body).forEach((b) => b.classList.toggle('on', b.dataset.k === kind));
     $('.modal-h h3', m.el).textContent = `${edit ? '编辑' : '新建'}${word()}`;
     $('[data-nl]', body).textContent = `${word()}名称`;
-    $('[data-n]', body).placeholder = kind === 'sprite' ? '例如：奇波' : '例如：爱弥斯';
-    $('[data-dl]', body).textContent = kind === 'sprite' ? '精灵设定' : '人设设定';
-    $('[data-d]', body).placeholder = kind === 'sprite' ? '习性、能力、外形特点……' : '性格、外貌、年龄、身高、口癖、背景故事、人际关系……';
+    $('[data-n]', body).placeholder = `例如：${KIND_META[kind].example}`;
+    $('[data-kh]', body).textContent = KIND_META[kind].hint;
+    $('[data-dl]', body).textContent = kind === 'character' ? '人设设定' : kind === 'scene' ? '场景描述' : '精灵设定';
+    $('[data-d]', body).placeholder = kind === 'scene' ? '地点、氛围、时间段、出现的角色……' : kind === 'sprite' ? '习性、能力、外形特点……' : '性格、外貌、年龄、身高、口癖、背景故事、人际关系……';
   };
   syncKind();
   $$('[data-k]', body).forEach((b) => (b.onclick = () => ((kind = b.dataset.k), syncKind())));
@@ -401,7 +403,7 @@ export function categoryModal(c) {
 export async function settingsModal(tab = 'general') {
   const body = h(`<div></div>`);
   const m = modal({ title: '设置', body, wide: true });
-  const tabs = h(`<div class="tabs"><button data-t="general">通用</button><button data-t="baidu">百度网盘</button><button data-t="account">账号</button></div>`);
+  const tabs = h(`<div class="tabs"><button data-t="general">通用</button><button data-t="baidu">百度网盘</button>${window.cvDesktop?.syncState ? '<button data-t="local">本地素材库</button>' : ''}<button data-t="account">账号</button></div>`);
   m.body.before(tabs);
   const show = async (t) => {
     tab = t;
@@ -410,6 +412,7 @@ export async function settingsModal(tab = 'general') {
     if (t === 'general') renderGeneral(body);
     if (t === 'baidu') await renderBaiduTab(body, m);
     if (t === 'account') renderAccount(body);
+    if (t === 'local') renderLocalTab(body, m);
   };
   $$('[data-t]', tabs).forEach((b) => (b.onclick = () => show(b.dataset.t)));
   show(tab);
@@ -554,6 +557,42 @@ async function renderBaiduAppForm(el, onDone, first) {
       btn.disabled = false;
     }
   };
+}
+
+/* ---- 桌面版：本地素材库（一键下载 / 自动同步） ---- */
+async function renderLocalTab(el, m) {
+  const D = window.cvDesktop;
+  const draw = (st) => {
+    if (!el.isConnected) return window.removeEventListener('cv:sync', onSync);
+    const pct = st.total ? Math.round((st.done / st.total) * 100) : 0;
+    el.innerHTML = `
+      <div class="notice" style="margin-bottom:6px">把素材一次性下载到电脑上的文件夹，之后查看原图、播放语音、拖出、复制都直接读本地文件，不再从服务器或百度网盘读取。
+        文件按 <code>作品/角色/皮肤/分区/文件名</code> 整理，也可以直接在资源管理器里使用。</div>
+      <div class="setting-row"><div class="t"><b>本地文件夹</b><small>${st.libraryDir ? esc(st.libraryDir) : '还没有选择'}</small></div>
+        <div style="display:flex;gap:6px">${st.libraryDir ? `<button class="btn sm" data-open>${icon('folder', 'sm')}打开</button>` : ''}<button class="btn sm" data-choose>${icon('folder', 'sm')}${st.libraryDir ? '更换' : '选择文件夹'}</button></div></div>
+      <div class="setting-row"><div class="t"><b>自动下载</b><small>打开软件时、以及其他设备上传新素材后，自动下载到本地</small></div>
+        <div class="seg">${[['on', '开启'], ['off', '关闭']].map(([k, n]) => `<button data-auto="${k}" class="${st.autoSync === (k === 'on') ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+      <div class="setting-row"><div class="t"><b>一键下载全部素材</b><small>${
+        st.running ? `正在下载 ${st.done} / ${st.total}${st.current ? ` · ${esc(st.current.split('/').pop())}` : ''}`
+        : st.error ? `<span style="color:var(--danger)">${esc(st.error)}</span>`
+        : st.lastAt ? `上次完成：下载 ${st.downloaded} 个，移动 ${st.moved} 个${st.failed ? `，${st.failed} 个失败` : ''}；本地共 ${st.synced} 个`
+        : `本地已有 ${st.synced} 个`}</small>
+        ${st.running ? `<div class="bar" style="margin-top:8px"><i style="width:${pct}%"></i></div>` : ''}</div>
+        <button class="btn primary sm" data-now ${st.running || !st.libraryDir ? 'disabled' : ''}>${icon(st.running ? 'loader' : 'download', st.running ? 'sm spin' : 'sm')}${st.running ? `${pct}%` : '立即下载'}</button></div>
+      <p class="muted" style="font-size:12px;margin:10px 0 0">已经下载过的文件不会重复下载；在网页里改了名字、分区或皮肤，本地文件会自动移动到新位置。删除素材时本地文件会保留。</p>`;
+    $('[data-choose]', el).onclick = async () => draw(await D.syncChoose());
+    $('[data-open]', el)?.addEventListener('click', () => D.syncOpen());
+    $('[data-auto]', el).forEach((b) => (b.onclick = async () => {
+      const st2 = await D.syncConfig({ autoSync: b.dataset.auto === 'on' });
+      S.sync = st2;
+      draw(st2);
+      if (st2.autoSync && st2.libraryDir) D.syncNow();
+    }));
+    $('[data-now]', el).onclick = () => D.syncNow();
+  };
+  const onSync = (e) => draw(e.detail);
+  window.addEventListener('cv:sync', onSync);
+  draw(await D.syncState());
 }
 
 function renderAccount(el) {

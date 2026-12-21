@@ -2,7 +2,13 @@
 // 界面直接加载你服务器上的 CharaVault 网页；桌面端额外提供：
 //   · 把图片 / 语音直接拖出窗口（拖进聊天软件、PS、文件夹等）
 //   · Ctrl+C 复制图片到剪贴板
-const { app, BrowserWindow, ipcMain, Menu, shell, clipboard, ClipboardItem, nativeImage, session, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, shell, clipboard, ClipboardItem, nativeImage, session, dialog, protocol, net } = require('electron');
+const { pathToFileURL } = require('node:url');
+
+// 本地素材库里的文件通过 cvlocal:// 提供给页面（需在 app ready 之前注册）
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'cvlocal', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true, bypassCSP: true } },
+]);
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -131,6 +137,8 @@ const pending = new Map(); // id -> Promise<path>
 function ensureLocal(item) {
   const id = Number(item.id);
   if (!Number.isInteger(id) || id <= 0 || !serverOrigin()) return Promise.reject(new Error('无效的素材'));
+  const synced = localPathFor(id);
+  if (synced) return Promise.resolve(synced);
   const dest = path.join(cacheDir(), String(id), safeName(item.name));
   if (fs.existsSync(dest) && fs.statSync(dest).size > 0 && (!item.size || fs.statSync(dest).size === Number(item.size))) return Promise.resolve(dest);
   if (pending.has(id)) return pending.get(id);
@@ -164,7 +172,139 @@ async function dragIcon(file) {
 
 const fromServer = (e) => serverOrigin() && e.senderFrame && e.senderFrame.url.startsWith(serverOrigin());
 
+/* ---------------- 本地素材库（一键下载 / 自动同步） ---------------- */
+// 文件按 作品/角色/皮肤/分区/文件名 保存到用户选择的文件夹；
+// 之后查看原图、播放语音、拖出、复制都直接读本地文件，不再从服务器 / 网盘读取。
+const libraryDir = () => readSettings().libraryDir || '';
+const hostKey = () => {
+  try {
+    return new URL(serverOrigin()).host.replace(/[^\w.-]+/g, '_');
+  } catch {
+    return 'default';
+  }
+};
+const indexFile = () => path.join(libraryDir(), '.charavault', `index-${hostKey()}.json`);
+let index = null; // id -> { path, size }
+function loadIndex() {
+  if (index) return index;
+  try {
+    index = JSON.parse(fs.readFileSync(indexFile(), 'utf8'));
+  } catch {
+    index = {};
+  }
+  return index;
+}
+function saveIndex() {
+  if (!libraryDir() || !index) return;
+  fs.mkdirSync(path.dirname(indexFile()), { recursive: true });
+  fs.writeFileSync(indexFile(), JSON.stringify(index));
+}
+/** 素材在本地素材库中的完整路径（不存在则返回 null） */
+function localPathFor(id) {
+  if (!libraryDir()) return null;
+  const e = loadIndex()[id];
+  if (!e) return null;
+  const p = path.join(libraryDir(), e.path);
+  try {
+    if (fs.statSync(p).size === e.size) return p;
+  } catch {}
+  return null;
+}
+
+const sync = { running: false, again: false, total: 0, done: 0, downloaded: 0, moved: 0, failed: 0, current: '', lastAt: 0, error: '' };
+const syncState = () => ({ ...sync, libraryDir: libraryDir(), autoSync: !!readSettings().autoSync, synced: libraryDir() ? Object.keys(loadIndex()).length : 0 });
+const emitSync = () => win && !win.isDestroyed() && win.webContents.send('cv:sync', syncState());
+
+async function downloadTo(id, dest) {
+  const res = await session.defaultSession.fetch(`${serverOrigin()}/api/assets/${id}/file`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const tmp = dest + '.part';
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  await fs.promises.writeFile(tmp, Buffer.from(await res.arrayBuffer()));
+  await fs.promises.rename(tmp, dest);
+}
+
+async function syncNow() {
+  if (!libraryDir() || !serverOrigin()) return syncState();
+  if (sync.running) return (sync.again = true), syncState();
+  Object.assign(sync, { running: true, again: false, total: 0, done: 0, downloaded: 0, moved: 0, failed: 0, current: '', error: '' });
+  emitSync();
+  try {
+    const r = await session.defaultSession.fetch(`${serverOrigin()}/api/sync/manifest`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status === 401 ? '请先登录' : `HTTP ${r.status}`);
+    const { items } = await r.json();
+    const idx = loadIndex();
+    sync.total = items.length;
+    const todo = [];
+    for (const it of items) {
+      const want = path.join(libraryDir(), it.path);
+      const have = idx[it.id] && path.join(libraryDir(), idx[it.id].path);
+      let ok = false;
+      if (have) {
+        try {
+          ok = fs.statSync(have).size === it.size;
+        } catch {}
+      }
+      if (ok && have !== want) {
+        // 在网页里改了名字 / 分区 / 皮肤：本地文件跟着移动
+        try {
+          fs.mkdirSync(path.dirname(want), { recursive: true });
+          fs.renameSync(have, want);
+          idx[it.id] = { path: it.path, size: it.size };
+          sync.moved++;
+        } catch {
+          ok = false;
+        }
+      }
+      if (ok) sync.done++;
+      else todo.push(it);
+    }
+    emitSync();
+    let last = Date.now();
+    const worker = async () => {
+      for (let it; (it = todo.shift()); ) {
+        sync.current = it.path;
+        try {
+          await downloadTo(it.id, path.join(libraryDir(), it.path));
+          idx[it.id] = { path: it.path, size: it.size };
+          sync.downloaded++;
+        } catch {
+          sync.failed++;
+        }
+        sync.done++;
+        if (Date.now() - last > 400) (last = Date.now()), emitSync();
+        if (sync.downloaded % 20 === 0) saveIndex();
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    saveIndex();
+  } catch (e) {
+    sync.error = e.message;
+  }
+  Object.assign(sync, { running: false, current: '', lastAt: Date.now() });
+  emitSync();
+  if (sync.again) setTimeout(syncNow, 500);
+  return syncState();
+}
+
 /* ---------------- IPC ---------------- */
+ipcMain.handle('cv:sync-state', () => syncState());
+ipcMain.handle('cv:sync-now', (e) => (fromServer(e) ? syncNow() : syncState()));
+ipcMain.handle('cv:sync-config', (e, cfg) => {
+  if (!fromServer(e)) return syncState();
+  if (cfg && typeof cfg.autoSync === 'boolean') writeSettings({ autoSync: cfg.autoSync });
+  return syncState();
+});
+ipcMain.handle('cv:sync-choose', async (e) => {
+  if (!fromServer(e)) return syncState();
+  const r = await dialog.showOpenDialog(win, { title: '选择本地素材库文件夹', properties: ['openDirectory', 'createDirectory'], defaultPath: libraryDir() || app.getPath('pictures') });
+  if (r.canceled || !r.filePaths[0]) return syncState();
+  writeSettings({ libraryDir: r.filePaths[0] });
+  index = null;
+  return syncState();
+});
+ipcMain.handle('cv:sync-open', (e) => fromServer(e) && libraryDir() && shell.openPath(libraryDir()));
+
 // 鼠标按下时预先下载，真正拖动时就能立刻开始
 ipcMain.on('cv:prefetch', (e, items) => {
   if (!fromServer(e) || !Array.isArray(items)) return;
@@ -258,6 +398,18 @@ else {
   app.whenReady().then(() => {
     if (process.platform === 'win32') app.setAppUserModelId('app.charavault.desktop');
     buildMenu();
+    // 查看原图 / 播放语音：已下载到本地的文件直接读本地
+    protocol.handle('cvlocal', (req) => {
+      const id = Number(new URL(req.url).pathname.split('/').pop());
+      const p = localPathFor(id);
+      if (!p) return new Response('not found', { status: 404 });
+      return net.fetch(pathToFileURL(p).toString());
+    });
+    session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/api/assets/*/file*', 'https://*/api/assets/*/file*'] }, (d, cb) => {
+      const m = /^(https?:\/\/[^/]+)\/api\/assets\/(\d+)\/file(\?.*)?$/.exec(d.url);
+      if (!m || m[1] !== serverOrigin() || /download=1/.test(m[3] || '') || d.method !== 'GET' || !localPathFor(Number(m[2]))) return cb({});
+      cb({ redirectURL: `cvlocal://file/${m[2]}` });
+    });
     createWindow();
     app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());
   });

@@ -12,6 +12,13 @@ contextBridge.exposeInMainWorld('cvDesktop', {
   info: () => ipcRenderer.invoke('cv:info'),
   changeServer: () => ipcRenderer.send('cv:change-server'),
   onToast: (cb) => ipcRenderer.on('cv:toast', (_e, msg) => cb(msg)),
+  // 本地素材库
+  syncState: () => ipcRenderer.invoke('cv:sync-state'),
+  syncNow: () => ipcRenderer.invoke('cv:sync-now'),
+  syncConfig: (cfg) => ipcRenderer.invoke('cv:sync-config', cfg),
+  syncChoose: () => ipcRenderer.invoke('cv:sync-choose'),
+  syncOpen: () => ipcRenderer.invoke('cv:sync-open'),
+  onSync: (cb) => ipcRenderer.on('cv:sync', (_e, st) => cb(st)),
 });
 
 contextBridge.exposeInMainWorld('cvSetup', {

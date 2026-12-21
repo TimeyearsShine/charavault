@@ -98,7 +98,7 @@ export function autoName(userId, meta, section, ext) {
   if (ch) {
     // 皮肤：角色名_皮肤名_分区_01；原皮保持 角色名_分区_01
     const skin = metaSkin(userId, meta) && db.prepare('SELECT name FROM skins WHERE id = ?').get(metaSkin(userId, meta));
-    prefix = ch.kind === 'sprite' ? cleanPart(ch.name) : `${cleanPart(ch.name)}${skin ? '_' + cleanPart(skin.name) : ''}_${ALL_SECTIONS[section] || '其他'}`;
+    prefix = ch.kind !== 'character' ? cleanPart(ch.name) : `${cleanPart(ch.name)}${skin ? '_' + cleanPart(skin.name) : ''}_${ALL_SECTIONS[section] || '其他'}`;
   }
   else if (meta.ipId) {
     const ip = db.prepare('SELECT name FROM ips WHERE id = ? AND user_id = ?').get(Number(meta.ipId), userId);

@@ -3,7 +3,7 @@ import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
 import { config } from './config.js';
-import { db, now, tx, DEFAULT_CATEGORIES, isAdmin } from './db.js';
+import { db, now, tx, DEFAULT_CATEGORIES, isAdmin, ALL_SECTIONS } from './db.js';
 import { requireAuth, hashPassword, verifyPassword, issueToken, setAuthCookie, clearAuthCookie, signPayload, verifyPayload } from './auth.js';
 import * as baidu from './baidu.js';
 import { listAssets, getAsset, getRaw, thumbPath, localAbs } from './assets.js';
@@ -299,7 +299,8 @@ api.delete('/skins/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-/* ---------------- 角色 / 精灵 ---------------- */
+/* ---------------- 角色 / 精灵 / 场景 ---------------- */
+const KINDS = ['character', 'sprite', 'scene'];
 api.post('/characters', (req, res) => {
   const { name, color, description, ipId, kind } = req.body || {};
   if (!name?.trim()) return bad(res, '请输入名称');
@@ -307,7 +308,7 @@ api.post('/characters', (req, res) => {
   const id = Number(
     db.prepare('INSERT INTO characters (user_id, name, color, description, sort, ip_id, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(req.user.id, name.trim().slice(0, 40), color || '#7c5cff', description || '', sort, store.validIp(req.user.id, ipId),
-        kind === 'sprite' ? 'sprite' : 'character', now(), now()).lastInsertRowid,
+        KINDS.includes(kind) ? kind : 'character', now(), now()).lastInsertRowid,
   );
   broadcast(req.user.id, 'library');
   res.json({ id });
@@ -324,7 +325,7 @@ api.patch('/characters/:id', (req, res) => {
     b.coverAssetId !== undefined ? b.coverAssetId : c.cover_asset_id,
     b.sort ?? c.sort,
     b.ipId !== undefined ? store.validIp(req.user.id, b.ipId) : c.ip_id,
-    b.kind !== undefined ? (b.kind === 'sprite' ? 'sprite' : 'character') : c.kind,
+    b.kind !== undefined ? (KINDS.includes(b.kind) ? b.kind : 'character') : c.kind,
     now(),
     c.id,
   );
@@ -544,6 +545,40 @@ api.get(
     await baidu.pipeTo(req.user.id, a.baidu_fsid, req, res, { mime: a.mime, filename: a.name, download });
   }),
 );
+
+/* ---------------- 桌面端本地同步清单 ---------------- */
+/** 列出全部素材及其在本地素材库里的相对路径：作品/角色/皮肤/分区/文件名 */
+api.get('/sync/manifest', (req, res) => {
+  const uid = req.user.id;
+  const clean = (x) => String(x || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/[. ]+$/, '').trim().slice(0, 80) || '_';
+  const ips = new Map(db.prepare('SELECT id, name FROM ips WHERE user_id = ?').all(uid).map((r) => [r.id, r.name]));
+  const chars = new Map(db.prepare('SELECT id, name, kind, ip_id FROM characters WHERE user_id = ?').all(uid).map((r) => [r.id, r]));
+  const skins = new Map(db.prepare('SELECT id, name FROM skins WHERE user_id = ?').all(uid).map((r) => [r.id, r.name]));
+  const rows = db
+    .prepare(
+      `SELECT a.id, a.name, a.size, a.updated_at, a.section, a.ip_id, a.skin_id,
+        (SELECT character_id FROM asset_characters WHERE asset_id = a.id ORDER BY rowid LIMIT 1) AS char_id
+       FROM assets a WHERE a.user_id = ? AND a.deleted_at IS NULL AND a.status = 'ready' ORDER BY a.id`,
+    )
+    .all(uid);
+  const used = new Set();
+  const items = rows.map((a) => {
+    const ch = chars.get(a.char_id);
+    let dir;
+    if (ch) {
+      const ip = clean(ips.get(ch.ip_id) || '未归属作品');
+      if (ch.kind === 'scene') dir = [ip, '场景', clean(ch.name)];
+      else if (ch.kind === 'sprite') dir = [ip, '精灵', clean(ch.name)];
+      else dir = [ip, clean(ch.name), clean(skins.get(a.skin_id) || '原皮'), clean(ALL_SECTIONS[a.section] || '其他')];
+    } else if (a.ip_id) dir = [clean(ips.get(a.ip_id)), '公共素材', clean(ALL_SECTIONS[a.section] || '其他')];
+    else dir = ['未整理'];
+    let rel = [...dir, clean(a.name)].join('/');
+    if (used.has(rel.toLowerCase())) rel = [...dir, `${a.id}_${clean(a.name)}`].join('/');
+    used.add(rel.toLowerCase());
+    return { id: a.id, size: a.size, updatedAt: a.updated_at, path: rel };
+  });
+  res.json({ items });
+});
 
 /* ---------------- 百度网盘 ---------------- */
 api.get(

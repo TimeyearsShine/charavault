@@ -37,10 +37,10 @@ export function newRemotePath(user, id, name, { characterId, ipId, section, skin
   const ch = characterId ? db.prepare('SELECT name, ip_id, kind FROM characters WHERE id = ?').get(characterId) : null;
   const ipRow = db.prepare('SELECT name FROM ips WHERE id = ?').get(ch?.ip_id || ipId || 0);
   const parts = [baidu.remoteRoot(), safeName(user.username), safeName(ipRow?.name || '未归属')];
-  if (ch) parts.push(safeName(ch.name));
+  if (ch) parts.push(...(ch.kind === 'scene' ? ['场景'] : ch.kind === 'sprite' ? ['精灵'] : []), safeName(ch.name));
   const skin = skinId ? db.prepare('SELECT name FROM skins WHERE id = ?').get(skinId) : null;
-  if (ch && ch.kind !== 'sprite') parts.push(safeName(skin?.name || '原皮'));
-  if (ch?.kind !== 'sprite') parts.push(safeName(ALL_SECTIONS[section] || '其他'));
+  if (ch && ch.kind === 'character') parts.push(safeName(skin?.name || '原皮'));
+  if (!ch || ch.kind === 'character') parts.push(safeName(ALL_SECTIONS[section] || '其他'));
   return `${parts.join('/')}/${id}_${safeName(name)}`;
 }
 
