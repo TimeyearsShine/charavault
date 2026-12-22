@@ -3,7 +3,8 @@ import {
   fmtSize, fmtDur, fmtDate, timeAgo, thumbUrl, fileUrl, KIND_ICON, KIND_NAME, CHAR_SECTIONS, IP_SECTIONS, SECTION_NAME,
   coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta, voiceInfo,
 } from './lib.js';
-import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers, bulkImport, dropNotes } from './dialogs.js';
+import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers, bulkImport, dropNotes, isUploading } from './dialogs.js';
+import { morph, updateList, transition, visible, reduced, spring, leave } from './motion.js';
 
 /* ================= 状态 ================= */
 export const S = {
@@ -105,7 +106,7 @@ async function boot() {
   }
   renderShell();
   await Promise.all([loadLibrary(), loadBaidu()]);
-  await loadItems();
+  await loadItems({ swap: {} });
   connectEvents();
   if (DESK) {
     const v = (await DESK.info().catch(() => null))?.version || '0';
@@ -228,36 +229,85 @@ function viewQuery() {
   return q;
 }
 
+/** 当前视图的标识；S.itemsKey 是页面上正在显示的那个 */
+const viewKey = (v = S.view) => `${v.type}:${v.id ?? ''}`;
+const cache = new Map(); // 看过的视图先用上次的数据立刻显示，再在后台更新
 let reqSeq = 0;
-export async function loadItems({ append = false, keepSel = false } = {}) {
+export async function loadItems({ append = false, keepSel = false, swap } = {}) {
+  if (append && isFolderView()) return;
   const seq = ++reqSeq;
   S.loading = true;
-  if (append && isFolderView()) return (S.loading = false);
+  const query = viewQuery();
   const limit = isFolderView() ? 1000 : append ? PAGE : Math.max(PAGE, keepSel ? S.items.length : 0);
-  const params = new URLSearchParams({ ...viewQuery(), offset: append ? S.items.length : 0, limit });
+  let r;
   try {
-    const r = await api('/assets?' + params);
-    if (seq !== reqSeq) return;
-    S.items = append ? S.items.concat(r.items) : r.items;
-    S.total = r.total;
-    if (!keepSel && !append) S.sel.clear();
-    else for (const id of [...S.sel]) if (!itemById(id)) S.sel.delete(id);
+    r = await api('/assets?' + new URLSearchParams({ ...query, offset: append ? S.items.length : 0, limit }));
   } catch (e) {
-    toast(e.message, 'err');
-  } finally {
-    S.loading = false;
+    if (seq === reqSeq) toast(e.message, 'err');
+    if (!swap) r = null;
+    else r = { items: [], total: 0 };
   }
-  renderGrid();
+  if (seq !== reqSeq) return;
+  S.loading = false;
+  if (r && !swap && S.itemsKey !== viewKey()) swap = {}; // 切换途中被后台刷新顶替，照样按切换处理
+  if (!r) return;
+  const items = append ? S.items.concat(r.items) : r.items;
+  if (!append) {
+    cache.delete(JSON.stringify(query));
+    cache.set(JSON.stringify(query), { items, total: r.total });
+    if (cache.size > 40) cache.delete(cache.keys().next().value);
+  }
+  if (!keepSel && !append) S.sel.clear();
+  if (swap) return swapTo(items, r.total, swap);
+  S.items = items;
+  S.total = r.total;
+  S.itemsKey = viewKey();
+  for (const id of [...S.sel]) if (!itemById(id)) S.sel.delete(id);
+  renderAll();
+}
+
+function renderAll(opt) {
+  $('#content').classList.remove('pending');
+  renderHero();
+  renderGrid(opt);
   renderTop();
   renderInspector();
   renderBatch();
 }
 
-export const refresh = debounce(async () => {
-  await loadLibrary();
-  await loadItems({ keepSel: true });
-  if (S.sync?.autoSync) autoSync();
-}, 350);
+/** 换到新视图：数据就绪后一次换完，不出现「标题先变、内容后变」的中间状态 */
+function swapTo(items, total, { from, to, scroll = 0 }) {
+  const box = $('#content');
+  transition(() => {
+    S.items = items;
+    S.total = total;
+    S.itemsKey = viewKey();
+    box.classList.remove('pending');
+    renderAll({ fresh: true });
+    box.scrollTop = scroll;
+  }, { from: visible(from, box) ? from : null, to: () => { const e = to?.(); return visible(e, box) ? e : null; } });
+}
+
+/** 刷新当前页面。连续触发会合并；上传进行中降低频率，避免每传完一个就刷一次 */
+let rTimer = 0, rBusy = false, rAgain = false, rLast = 0;
+export function refresh() {
+  if (rTimer) return;
+  rTimer = setTimeout(async () => {
+    rTimer = 0;
+    if (rBusy) return void (rAgain = true);
+    rBusy = true;
+    try {
+      await loadLibrary();
+      await loadItems({ keepSel: true });
+      if (S.sync?.autoSync) autoSync();
+    } catch {
+      /* 网络中断时等下一次刷新 */
+    }
+    rBusy = false;
+    rLast = performance.now();
+    if (rAgain) (rAgain = false), refresh();
+  }, Math.max(300, (isUploading() ? 1500 : 0) - (performance.now() - rLast)));
+}
 // 其他设备上传 / 修改后，自动把新文件下载到本地（稍等几秒，合并连续的变动）
 const autoSync = debounce(() => DESK?.syncNow(), 4000);
 
@@ -286,19 +336,33 @@ export function setSkin(sk) {
   renderBatch();
 }
 
-export function setView(v, load = true) {
+const scrollMemo = new Map();
+export function setView(v) {
+  const prev = S.view;
+  const box = $('#content');
+  const same = viewKey(prev) === viewKey(v) && S.itemsKey === viewKey(v);
+  if (same) return setSkin(v.skin ?? 'base');
+  if (box && S.itemsKey === viewKey(prev)) scrollMemo.set(viewKey(prev), box.scrollTop);
   S.view = v;
   S.sel.clear();
   sessionStorage.setItem('cv-view', JSON.stringify(v));
   $('.app')?.classList.remove('nav-open');
   renderSide();
-  renderHero();
-  renderTop();
-  renderInspector();
-  renderBatch();
-  if (load) {
-    $('#content') && ($('#content').scrollTop = 0);
-    loadItems();
+  if (!box) return;
+
+  // 封面贯穿：角色卡 → 角色页大封面；从角色页返回作品页时反过来，并回到原来的滚动位置
+  const swap = {};
+  const back = v.type === 'ip' && prev.type === 'character' && charById(prev.id)?.ipId === v.id;
+  if (v.type === 'character') (swap.from = $(`.member[data-id="${v.id}"] .m-cover`)), (swap.to = () => $('.hero-cover'));
+  else if (back) (swap.from = $('.hero-cover')), (swap.to = () => $(`.member[data-id="${prev.id}"] .m-cover`)), (swap.scroll = scrollMemo.get(viewKey(v)) || 0);
+
+  const hit = cache.get(JSON.stringify(viewQuery()));
+  if (hit) {
+    swapTo(hit.items, hit.total, swap);
+    loadItems({ keepSel: true });
+  } else {
+    box.classList.add('pending');
+    loadItems({ swap });
   }
 }
 
@@ -355,7 +419,7 @@ function renderSide() {
   const { characters, categories, tags, stats } = S.lib;
   const st = stats || {};
   const b = S.baidu;
-  el.innerHTML = `
+  morph(el, `
     <div class="brand"><button class="icon-btn" data-act="nav" title="收起侧栏（Ctrl+B）">${icon('panel')}</button><span class="spacer"></span>
       <button class="icon-btn" data-act="new-menu" title="新建">${icon('plus')}</button></div>
     <div class="side-scroll">
@@ -403,7 +467,7 @@ function renderSide() {
         <button class="icon-btn" data-act="theme" title="切换主题">${icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button>
         <button class="icon-btn" data-act="settings" title="设置">${icon('settings')}</button>
       </div>
-    </div>`;
+    </div>`);
 }
 
 /* ================= 顶栏 / 工具栏 ================= */
@@ -435,6 +499,7 @@ function renderTop() {
       loadItems();
     }, 280);
   }
+  if (S.itemsKey !== viewKey()) return;
   $('[data-title]', el).textContent = viewTitle();
   $('[data-n]', el).textContent = S.total ? `${S.total} 项` : '';
 }
@@ -448,14 +513,14 @@ function renderToolbar() {
   $('[data-size]', el).oninput = (e) => {
     S.size = Number(e.target.value);
     localStorage.setItem('cv-size', S.size);
-    renderGrid();
+    renderGrid({ animate: false });
   };
 }
 
 /* ================= 角色主页 ================= */
 function renderHero() {
   const el = $('#hero');
-  if (!el) return;
+  if (!el || S.itemsKey !== viewKey()) return; // 新视图的数据还没到，先保持原样
   if (S.view.type === 'ip') return renderIpHero(el);
   if (S.view.type !== 'character') return (el.innerHTML = '');
   const c = charById(S.view.id);
@@ -464,8 +529,7 @@ function renderHero() {
   const km = kindMeta(c);
   const ip = ipById(c.ipId);
   const cover = coverUrl('char', c) || '';
-  el.innerHTML = `<section class="hero">
-    <div class="hero-bg" style="${cover ? `background-image:url(${cover})` : `background:${c.color}`}"></div>
+  morph(el, `<section class="hero">
     <div class="hero-body">
       <div class="hero-cover" data-act="cover-char" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${c.color}, #1a1a22)`}" title="更换封面">${cover ? '' : sprite ? icon(km.icon, 'lg') : esc(c.name.slice(0, 1))}<span class="cover-edit">${icon('image', 'sm')}${cover ? '更换封面' : '上传封面'}</span></div>
       <div class="hero-info">
@@ -478,7 +542,7 @@ function renderHero() {
         <button class="btn sm" data-act="upload">${icon('upload', 'sm')}上传</button>
         <button class="icon-btn" data-act="edit-char" title="编辑">${icon('edit')}</button>
       </div>
-    </div></section>`;
+    </div></section>`);
 }
 
 function renderIpHero(el) {
@@ -487,8 +551,7 @@ function renderIpHero(el) {
   const members = S.lib.characters.filter((c) => c.ipId === ip.id);
   const nOf = (k) => members.filter((c) => (c.kind || 'character') === k).length;
   const cover = coverUrl('ip', ip) || '';
-  el.innerHTML = `<section class="hero">
-    <div class="hero-bg" style="${cover ? `background-image:url(${cover})` : `background:${ip.color}`}"></div>
+  morph(el, `<section class="hero">
     <div class="hero-body">
       <div class="hero-cover" data-act="cover-ip" style="${cover ? `background-image:url(${cover})` : `background:linear-gradient(150deg, ${ip.color}, #1a1a22)`}" title="更换封面">${cover ? '' : icon('layers', 'lg')}<span class="cover-edit">${icon('image', 'sm')}${cover ? '更换封面' : '上传封面'}</span></div>
       <div class="hero-info">
@@ -504,7 +567,7 @@ function renderIpHero(el) {
         <button class="btn sm" data-act="bulk" title="选择一个总文件夹，里面每个子文件夹对应一个角色">${icon('folder', 'sm')}批量导入</button>
         <button class="icon-btn" data-act="edit-ip" title="编辑">${icon('edit')}</button>
       </div>
-    </div></section>`;
+    </div></section>`);
 }
 
 /* ================= 网格 ================= */
@@ -533,7 +596,6 @@ function cardHtml(a) {
   else media = `<div class="media"><div class="file-tile"><div style="text-align:center">${icon(KIND_ICON[a.kind], 'lg')}<div class="ext">${esc(a.ext || '?')}</div></div></div></div>`;
   const chars = a.characterIds.map(charById).filter(Boolean);
   const badges = [];
-  if (a.storage === 'baidu') badges.push(`<span class="badge baidu">${icon('cloud')}网盘</span>`);
   if (a.kind === 'video') badges.push(`<span class="badge">${icon('video')}${fmtDur(a.duration)}</span>`);
   if (a.status === 'uploading') badges.push(`<span class="badge">${icon('loader', 'spin')}同步中</span>`);
   return `<div class="card ${S.sel.has(a.id) ? 'sel' : ''}" data-id="${a.id}" draggable="true">
@@ -543,7 +605,7 @@ function cardHtml(a) {
     ${S.view.type === 'trash' ? '' : `<button class="fav ${a.favorite ? 'on' : ''}" data-fav="${a.id}" title="收藏">${icon('heart', 'sm')}</button>`}
     <div class="meta"><div class="name" title="${esc(a.name)}">${esc(a.name)}</div>
       <div class="sub"><span>${a.kind === 'image' && a.width ? `${a.width}×${a.height}` : KIND_NAME[a.kind]}</span><span>·</span><span>${fmtSize(a.size)}</span>
-      <span class="dots">${chars.slice(0, 4).map((c) => `<i style="background:${c.color}" title="${esc(c.name)}"></i>`).join('')}</span></div></div>
+      <span class="dots">${(curChar() ? [] : chars).slice(0, 4).map((c) => `<i style="background:${c.color}" title="${esc(c.name)}"></i>`).join('')}</span></div></div>
   </div>`;
 }
 
@@ -559,20 +621,34 @@ function emptyHtml() {
 
 let lastCols = 0;
 const colsFor = (width, gap) => Math.max(width < 640 ? 2 : 1, Math.floor((width + gap) / (S.size + gap)));
-/** 瀑布流：按估算高度把卡片分配到最短的列 */
-function masonryHtml(items, width) {
-  const gap = S.size < 180 ? 10 : 14;
+/** 瀑布流：新卡片放进最短的列；已有卡片留在原来的列，上传时不会满屏换位 */
+const colMemo = new Map(); // 分区 → { cols, at: Map(素材 id → 列) }
+function masonryHtml(items, width, key = '') {
+  const gap = S.size < 180 ? 10 : 16;
   const cols = colsFor(width, gap);
   lastCols = cols;
-  const heights = Array(cols).fill(0);
+  const metaH = S.size < 180 ? 0 : 46 / (width / cols);
+  const cost = (a) => cardHeightRatio(a) + metaH;
+  const place = (at) => {
+    const h = Array(cols).fill(0);
+    for (const a of items) if (at.has(a.id)) h[at.get(a.id)] += cost(a);
+    for (const a of items) {
+      if (at.has(a.id)) continue;
+      let i = 0;
+      for (let k = 1; k < cols; k++) if (h[k] < h[i] - 0.01) i = k;
+      at.set(a.id, i);
+      h[i] += cost(a);
+    }
+    return h;
+  };
+  const id = `${key}|${curSkin()}|${S.sort}`;
+  let memo = colMemo.get(id);
+  if (!memo || memo.cols !== cols) colMemo.set(id, (memo = { cols, at: new Map() }));
+  const h = place(memo.at);
+  // 删得多了会参差不齐，这时重新排一次
+  if (Math.max(...h) - Math.min(...h) > 2.4 && items.length > cols) place((memo.at = new Map()));
   const buckets = Array.from({ length: cols }, () => []);
-  const metaH = S.size < 180 ? 0 : 52 / (width / cols);
-  for (const a of items) {
-    let i = 0;
-    for (let k = 1; k < cols; k++) if (heights[k] < heights[i] - 0.01) i = k;
-    buckets[i].push(cardHtml(a));
-    heights[i] += cardHeightRatio(a) + metaH;
-  }
+  for (const a of items) buckets[memo.at.get(a.id)].push(cardHtml(a));
   return `<div class="masonry ${S.size < 180 ? 'compact' : ''}" style="--gap:${gap}px">${buckets.map((b) => `<div class="col">${b.join('')}</div>`).join('')}</div>`;
 }
 
@@ -581,7 +657,7 @@ function voiceHtml(items, width) {
   const parsed = items.map((a) => ({ a, v: voiceInfo(a.name) || voiceInfo(a.originalName) }));
   const hit = parsed.filter((x) => x.v);
   const rest = parsed.filter((x) => !x.v).map((x) => x.a);
-  if (!hit.length) return masonryHtml(items, width);
+  if (!hit.length) return masonryHtml(items, width, 'voice');
   const secs = [...new Set(hit.map((x) => x.v.sec))].sort((p, q) => p - q);
   const styles = [...new Set(hit.map((x) => x.v.style))].sort((p, q) => p.localeCompare(q, 'zh'));
   const cell = (a) => {
@@ -591,15 +667,18 @@ function voiceHtml(items, width) {
   };
   return `<div class="vtable-wrap"><table class="vtable"><thead><tr><th></th>${secs.map((s) => `<th>${s} 秒</th>`).join('')}</tr></thead>
     <tbody>${styles.map((st) => `<tr><th>${esc(st)}</th>${secs.map((s) => `<td>${hit.filter((x) => x.v.sec === s && x.v.style === st).map((x) => cell(x.a)).join('') || '<i class="vnone"></i>'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-    ${rest.length ? `<div style="margin-top:14px">${masonryHtml(rest, width)}</div>` : ''}`;
+    ${rest.length ? `<div style="margin-top:14px">${masonryHtml(rest, width, 'voice')}</div>` : ''}`;
 }
 
-/** 一个分区：标题 + 网格（空分区显示投放区） */
+/** 一个分区：标题 + 网格；空分区收成一行，不占大片空白 */
 function sectionHtml(key, name, ic, items, width, hint) {
+  const head = `<span class="sec-ic">${icon(ic, 'sm')}</span><b>${esc(name)}</b>`;
+  if (!items.length && !hint)
+    return `<section class="folder-sec is-empty" data-sec="${key}"><div class="sec-h" data-upsec="${key}">${head}<span class="sec-hint">拖入或点击上传</span></div></section>`;
   return `<section class="folder-sec" data-sec="${key}">
-    <div class="sec-h" data-drop-sec="${key}"><span class="sec-ic">${icon(ic, 'sm')}</span><b>${esc(name)}</b><span class="n">${items.length || ''}</span>
+    <div class="sec-h" data-drop-sec="${key}">${head}<span class="n">${items.length || ''}</span>
       <span class="spacer"></span><button class="btn ghost sm" data-upsec="${key}">${icon('upload', 'sm')}上传</button></div>
-    ${items.length ? (key === 'voice' ? voiceHtml(items, width) : masonryHtml(items, width)) : `<div class="sec-empty" data-upsec="${key}">${icon('upload', 'sm')}<span>${esc(hint || `拖入文件，或点击上传${name}`)}</span></div>`}
+    ${items.length ? (key === 'voice' ? voiceHtml(items, width) : masonryHtml(items, width, key)) : `<div class="sec-empty" data-upsec="${key}">${icon('upload', 'sm')}<span>${esc(hint)}</span></div>`}
   </section>`;
 }
 
@@ -633,12 +712,17 @@ function memberCard(c) {
     <div class="m-name">${esc(c.name)}</div></button>`;
 }
 
-export function renderGrid() {
+/** opt.fresh：换了视图，整块替换；opt.animate：卡片移动时是否滑动过去 */
+export function renderGrid(opt = {}) {
   const el = $('#grid');
-  if (!el) return;
-  const width = el.clientWidth || 800;
-  el.className = '';
-  $('#more').textContent = '';
+  if (!el || S.itemsKey !== viewKey()) return;
+  const html = gridHtml(el.clientWidth || 800);
+  $('#more').textContent = isFolderView() || !S.items.length ? '' : S.items.length < S.total ? '加载更多…' : S.total > 30 ? `已显示全部 ${S.total} 项` : '';
+  if (opt.fresh) return (el.innerHTML = html);
+  updateList(el, html, $('#content'), { animate: opt.animate !== false, anchorSel: isFolderView() && !S.q ? '.folder-sec' : null });
+}
+
+function gridHtml(width) {
   const c = curChar();
 
   // 角色文件夹：固定分区
@@ -646,13 +730,11 @@ export function renderGrid() {
     const sk = curSkin();
     const inSkin = S.items.filter((a) => (a.skinId || 'base') === sk);
     const by = (k) => inSkin.filter((a) => (CHAR_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k);
-    el.innerHTML = skinTabsHtml(c) + CHAR_SECTIONS.map(([k, n, ic]) => sectionHtml(k, n, ic, by(k), width)).join('');
-    return;
+    return skinTabsHtml(c) + CHAR_SECTIONS.map(([k, n, ic]) => sectionHtml(k, n, ic, by(k), width)).join('');
   }
   // 精灵：直接放图
   if (c && c.kind !== 'character' && !S.q) {
-    el.innerHTML = sectionHtml('', '全部图片', kindMeta(c).icon, S.items, width, `把「${c.name}」的图片直接拖进来即可`);
-    return;
+    return sectionHtml('', '全部图片', kindMeta(c).icon, S.items, width, `把「${c.name}」的图片直接拖进来即可`);
   }
   // 作品 IP：角色、精灵、公共素材
   if (S.view.type === 'ip' && !S.q) {
@@ -664,17 +746,11 @@ export function renderGrid() {
       return `<section class="folder-sec"><div class="sec-h"><span class="sec-ic">${icon(k === 'character' ? 'users' : m.icon, 'sm')}</span><b>${m.name}</b><span class="n">${list.length || ''}</span></div>
         <div class="member-grid">${list.map(memberCard).join('')}<button class="member add" data-act="new-${k === 'character' ? 'char' : k}-in" data-ip="${S.view.id}"><div class="m-cover">${icon('plus', 'lg')}</div><div class="m-info"><b>新建${m.name}</b><span>${m.hint}</span></div></button></div></section>`;
     };
-    el.innerHTML = group('character') + group('sprite') + group('scene') + `
+    return group('character') + group('sprite') + group('scene') + `
       ${IP_SECTIONS.map(([k, n, ic]) => sectionHtml(k, n, ic, by(k), width)).join('')}`;
-    return;
   }
 
-  if (!S.items.length) {
-    el.innerHTML = S.loading ? '' : emptyHtml();
-    return;
-  }
-  el.innerHTML = masonryHtml(S.items, width);
-  $('#more').textContent = S.items.length < S.total ? '加载更多…' : S.total > 30 ? `已显示全部 ${S.total} 项` : '';
+  return S.items.length ? masonryHtml(S.items, width) : emptyHtml();
 }
 
 function updateCards() {
@@ -744,11 +820,18 @@ function syncPlayState() {
   if (pb) pb.innerHTML = icon(playing ? 'pause' : 'play');
 }
 
+/** 让容器里的浮条播完离场动画再消失 */
+function leaveInner(el) {
+  for (const c of [...el.children]) leave(c, 140);
+}
+
 function renderPlayer() {
   const el = $('#player');
-  if (!S.audio || S.sel.size > 1) return (el.innerHTML = '');
+  if (!S.audio || S.sel.size > 1) return leaveInner(el);
   const a = S.audio._asset;
-  el.innerHTML = `<div class="player">
+  if ($('.player:not(.leaving)', el)?.dataset.id === String(a.id)) return syncPlayState();
+  const still = !!$('.player:not(.leaving)', el);
+  el.innerHTML = `<div class="player ${still ? 'still' : ''}" data-id="${a.id}">
     <button class="play-btn" data-pp>${icon(S.audio.paused ? 'play' : 'pause')}</button>
     <div class="pmid"><div class="pname">${esc(a.name)}</div><input type="range" min="0" max="1000" value="0" data-seek></div>
     <span class="ptime" data-ptime>0:00</span>
@@ -858,7 +941,9 @@ export function renderInspector() {
     el.dataset.for = '';
     el.classList.remove('multi');
     // 像 Eagle 一样：没选中文件时，宽屏下右侧显示当前文件夹信息
-    if (isFolderView() && innerWidth >= 1180) return renderFolderInfo(el);
+    if (S.itemsKey !== viewKey()) return;
+    if (innerWidth >= 1180) return renderFolderInfo(el);
+    el.dataset.mode = '';
     el.classList.add('closed');
     return;
   }
@@ -868,6 +953,7 @@ export function renderInspector() {
   const a = itemById([...S.sel][0]);
   if (!a) return el.classList.add('closed');
   el.dataset.for = a.id;
+  el.dataset.mode = '';
   const trash = S.view.type === 'trash';
   let preview;
   if (a.kind === 'image') preview = `<div class="preview" data-open>${a.hasThumb ? `<img src="${thumbUrl(a)}" alt="">` : `<img src="${fileUrl(a)}" alt="">`}</div>`;
@@ -876,7 +962,7 @@ export function renderInspector() {
   else preview = `<div class="preview" style="cursor:default"><div class="file-tile" style="aspect-ratio:auto;padding:30px"><div style="text-align:center">${icon('file', 'lg')}<div class="ext">${esc(a.ext)}</div></div></div></div>`;
   const chars = a.characterIds.map(charById).filter(Boolean);
   const cat = catById(a.categoryId);
-  el.innerHTML = `<div class="insp-head"><b>详情</b>
+  const html = `<div class="insp-head"><b>详情</b>
       ${trash ? '' : `<button class="icon-btn ${a.favorite ? 'on' : ''}" data-i="fav" title="收藏">${icon('heart')}</button>`}
       <button class="icon-btn" data-i="more" title="更多">${icon('more')}</button>
       <button class="icon-btn" data-i="close" title="关闭">${icon('x')}</button></div>
@@ -925,6 +1011,16 @@ export function renderInspector() {
              <button class="btn danger" data-i="delete">${icon('trash', 'sm')}删除</button>`}
       </div>
     </div>`;
+  // 内容没变就不动；变了也保留滚动位置和已经加载好的预览图
+  const sameItem = el._item === a.id && el.contains(el._body);
+  if (sameItem && el._html === html) return;
+  const top = sameItem ? el._body.scrollTop : 0;
+  const img = sameItem && $('.preview img', el);
+  el.innerHTML = html;
+  const nimg = $('.preview img', el);
+  if (img && nimg && img.getAttribute('src') === nimg.getAttribute('src')) nimg.replaceWith(img);
+  Object.assign(el, { _item: a.id, _html: html, _body: $('.insp-body', el) });
+  el._body.scrollTop = top;
   bindInspector(el, a);
 }
 
@@ -1052,10 +1148,22 @@ function bindInspector(el, a) {
 function renderFolderInfo(el) {
   const isIp = S.view.type === 'ip';
   const f = isIp ? ipById(S.view.id) : curChar();
-  if (!f) return el.classList.add('closed');
   el.classList.remove('closed');
+  const mode = 'folder:' + viewKey();
+  const put = (html) => {
+    if (el.dataset.mode === mode) return morph(el, html);
+    el.innerHTML = html;
+    el.dataset.mode = mode;
+  };
+  if (!f) {
+    const all = S.items.length >= S.total;
+    const n = (k) => S.items.filter((a) => a.kind === k).length;
+    return put(`<div class="insp-head"><b>${esc(viewTitle())}</b></div><div class="insp-body"><div class="insp-sec" style="margin-top:0"><h4>基本信息</h4><dl class="kv">
+      <dt>文件数</dt><dd>${S.total}</dd>${all ? `<dt>占用空间</dt><dd>${fmtSize(S.items.reduce((s, a) => s + a.size, 0))}</dd>${['image', 'audio', 'video', 'other'].filter(n).map((k) => `<dt>${KIND_NAME[k]}</dt><dd>${n(k)}</dd>`).join('')}` : ''}</dl></div>
+      <p class="muted" style="font-size:12.5px;margin:18px 0 0">选中一个素材可查看详情。</p></div>`);
+  }
   const size = S.items.reduce((s, a) => s + a.size, 0);
-  const typeName = isIp ? '作品 IP' : kindMeta(f).name;
+  const typeName = isIp ? '作品' : kindMeta(f).name;
   const ip = !isIp && ipById(f.ipId);
   let breakdown = '';
   if (!isIp && f.kind === 'character') {
@@ -1071,7 +1179,7 @@ function renderFolderInfo(el) {
     const members = S.lib.characters.filter((c) => c.ipId === f.id);
     breakdown = `<div class="insp-sec"><h4>成员</h4><div class="sec-list">${members.map((c) => `<button class="sec-row" data-view="character" data-id="${c.id}">${icon(kindMeta(c).icon, 'sm')}<span>${esc(c.name)}</span><b>${c.count}</b></button>`).join('') || '<span class="muted" style="font-size:12.5px">还没有角色、精灵或场景</span>'}</div></div>`;
   }
-  el.innerHTML = `<div class="insp-head"><b>${typeName}信息</b><button class="icon-btn" data-fi="edit" title="编辑">${icon('edit')}</button></div>
+  put(`<div class="insp-head"><b>${typeName}信息</b><button class="icon-btn" data-fi="edit" title="编辑">${icon('edit')}</button></div>
     <div class="insp-body">
       <div class="insp-name"><input class="input" value="${esc(f.name)}" data-fi="name"></div>
       <textarea class="textarea" data-fi="desc" rows="4" placeholder="描述">${esc(f.description || '')}</textarea>
@@ -1083,7 +1191,7 @@ function renderFolderInfo(el) {
         <dt>更新于</dt><dd>${fmtDate(f.updatedAt)}</dd></dl></div>
       ${breakdown}
       <div class="insp-sec actions-grid"><button class="btn" data-act="upload">${icon('upload', 'sm')}上传</button><button class="btn" data-fi="edit">${icon('edit', 'sm')}编辑</button></div>
-    </div>`;
+    </div>`);
   const path = isIp ? `/ips/${f.id}` : `/characters/${f.id}`;
   const save = async (body) => {
     try {
@@ -1104,7 +1212,7 @@ function renderMulti(el) {
   const sel = S.items.filter((a) => S.sel.has(a.id));
   const imgs = sel.filter((a) => a.hasThumb).slice(0, 3);
   const size = sel.reduce((s, a) => s + a.size, 0);
-  el.dataset.for = '';
+  el.dataset.for = el.dataset.mode = '';
   el.innerHTML = `<div class="insp-head"><b>已选择 ${sel.length} 项</b><button class="icon-btn" data-i="close">${icon('x')}</button></div>
     <div class="insp-body"><div class="multi-hero"><div class="stack">${imgs.map((a) => `<div style="background-image:url(${thumbUrl(a)})"></div>`).join('') || '<div></div><div></div><div></div>'}</div>
       <b>${sel.length} 个素材</b><div class="muted" style="font-size:12.5px;margin-top:4px">共 ${fmtSize(size)}</div></div>
@@ -1116,13 +1224,14 @@ function renderMulti(el) {
 function renderBatch() {
   const el = $('#batch');
   if (S.sel.size < 2) {
-    el.innerHTML = '';
+    leaveInner(el);
     renderPlayer();
     return;
   }
   $('#player').innerHTML = '';
+  const still = !!$('.batchbar:not(.leaving)', el);
   const trash = S.view.type === 'trash';
-  el.innerHTML = `<div class="batchbar"><span class="n">${S.sel.size} 项</span><span class="sep"></span>
+  el.innerHTML = `<div class="batchbar ${still ? 'still' : ''}"><span class="n">${S.sel.size} 项</span><span class="sep"></span>
     ${trash
       ? `<button class="btn ghost sm" data-b="restore">${icon('restore', 'sm')}恢复</button><button class="btn ghost sm danger" data-b="delete">${icon('trash', 'sm')}永久删除</button>`
       : `<button class="btn ghost sm" data-b="fav">${icon('heart', 'sm')}收藏</button>
@@ -1258,7 +1367,7 @@ function bindGlobal() {
   // 尺寸变化重新排布
   new ResizeObserver(debounce(() => {
     const el = $('#grid');
-    const gap = S.size < 180 ? 10 : 14;
+    const gap = S.size < 180 ? 10 : 16;
     if (colsFor(el.clientWidth, gap) !== lastCols) renderGrid();
   }, 80)).observe($('#grid'));
 
@@ -1394,7 +1503,7 @@ function bindGlobal() {
 
   // 快捷键
   window.addEventListener('keydown', (e) => {
-    if (document.querySelector('.overlay, .lightbox')) return;
+    if (document.querySelector('.overlay:not(.leaving), .lightbox:not(.leaving)')) return;
     const typing = e.target.matches('input, textarea, select');
     if ((e.key === '/' || (e.key === 'k' && (e.ctrlKey || e.metaKey))) && !typing) {
       e.preventDefault();
@@ -1607,7 +1716,13 @@ const actions = {
   import: () => baiduImport(),
   nav: () => {
     if (innerWidth <= 820) return $('.app').classList.toggle('nav-open');
-    localStorage.setItem('cv-side', $('.app').classList.toggle('side-off') ? 'off' : 'on');
+    const main = $('.main');
+    const x0 = main.getBoundingClientRect().left;
+    const off = $('.app').classList.toggle('side-off');
+    localStorage.setItem('cv-side', off ? 'off' : 'on');
+    renderGrid({ animate: false });
+    const dx = x0 - main.getBoundingClientRect().left;
+    if (dx && !reduced()) main.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: 380, easing: spring('glide') });
   },
   bulk: () => pickFiles((files) => bulkImport(files.map((f) => ({ file: f, dir: f.webkitRelativePath.split('/').slice(-2, -1)[0] || '' })), S.view.type === 'ip' ? S.view.id : null), true),
   'get-desktop': () => window.open('https://github.com/TimeyearsShine/charavault/releases/latest'),
@@ -1630,10 +1745,12 @@ const actions = {
 export function setTheme(t) {
   localStorage.setItem('cv-theme', t);
   const real = t === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t;
-  document.documentElement.dataset.theme = real;
+  transition(() => {
+    document.documentElement.dataset.theme = real;
+    $('meta[name=theme-color]').content = real === 'dark' ? '#18191b' : '#ffffff';
+    renderSide();
+  }, { cls: 'vt-theme' });
   DESK?.setTheme?.(real === 'dark');
-  $('meta[name=theme-color]').content = real === 'dark' ? '#0d0e12' : '#f5f5f8';
-  renderSide();
 }
 
 // 移动端点击遮罩关闭侧栏

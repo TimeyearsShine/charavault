@@ -1,4 +1,5 @@
 // 图标、请求、工具函数
+import { leave } from './motion.js';
 
 const P = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -176,7 +177,8 @@ export function uploadXHR(form, onProgress) {
   });
 }
 
-export const thumbUrl = (a) => `/api/assets/${a.id}/thumb?v=${a.updatedAt}`;
+// 缩略图上传后不会再变，地址保持固定：改名、评分后不会重新加载
+export const thumbUrl = (a) => `/api/assets/${a.id}/thumb`;
 export const fileUrl = (a, download) => `/api/assets/${a.id}/file${download ? '?download=1' : ''}`;
 
 /* ---------- 提示 ---------- */
@@ -192,7 +194,7 @@ export function toast(msg, type = 'ok', ms = 2600) {
 /* ---------- 浮动菜单 ---------- */
 let openMenu = null;
 export function closeMenu() {
-  openMenu?.remove();
+  leave(openMenu, 100);
   openMenu = null;
 }
 /** items: [{label, icon, onClick, danger} | '-' | {header}] */
@@ -220,6 +222,8 @@ export function showMenu(anchor, items) {
   if (y + mh > innerHeight - 8) y = Math.max(8, r.top - mh - 6);
   el.style.left = x + 'px';
   el.style.top = y + 'px';
+  // 从触发它的位置展开
+  el.style.transformOrigin = `${Math.max(0, Math.min(mw, (r.left + r.right) / 2 - x))}px ${y < r.top ? '100%' : '0'}`;
   openMenu = el;
   setTimeout(() => document.addEventListener('pointerdown', function off(e) {
     if (!el.contains(e.target)) {
@@ -240,14 +244,15 @@ export function modal({ title, body, footer, wide, onClose }) {
   if (footer) m.foot.innerHTML = footer;
   else m.foot.remove();
   m.close = () => {
-    ov.remove();
+    if (ov.classList.contains('leaving')) return;
+    leave(ov, 150);
     document.removeEventListener('keydown', onKey);
     onClose?.();
   };
   const onKey = (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented || !ov.isConnected) return;
     // 只关闭最上层的弹窗
-    const all = document.querySelectorAll('.overlay');
+    const all = document.querySelectorAll('.overlay:not(.leaving)');
     if (all[all.length - 1] !== ov) return;
     e.stopPropagation();
     m.close();

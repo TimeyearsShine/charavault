@@ -1,7 +1,8 @@
 import {
-  icon, $, $$, esc, h, api, toast, modal, confirmDialog, fmtSize, uploadXHR, analyzeFile, fileUrl, CATEGORY_ICONS, SWATCHES, CHAR_SECTIONS, IP_SECTIONS,
+  icon, $, $$, esc, h, api, toast, modal, confirmDialog, fmtSize, uploadXHR, analyzeFile, fileUrl, thumbUrl, CATEGORY_ICONS, SWATCHES, CHAR_SECTIONS, IP_SECTIONS,
   coverUrl, removeCover, pickImageFile, KIND_META,
 } from './lib.js';
+import { leave, reduced, spring } from './motion.js';
 import { S, charById, ipById, skinById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView, setCoverFrom } from './app.js';
 
 /* ================= 上传 ================= */
@@ -199,6 +200,7 @@ function pickCategory(file, catVal) {
 
 /* ---- 上传队列 ---- */
 const queue = [];
+export const isUploading = () => queue.some((j) => ['wait', 'prep', 'up', 'sync'].includes(j.status));
 let running = 0;
 let hideTimer = null;
 
@@ -320,7 +322,7 @@ function renderPop() {
 }
 function closePop() {
   popOpen = false;
-  document.getElementById('xfer-pop')?.remove();
+  leave(document.getElementById('xfer-pop'), 110);
   renderTransfers();
 }
 export function toggleTransfers() {
@@ -357,7 +359,7 @@ function updateJob() {
 }
 
 window.addEventListener('beforeunload', (e) => {
-  if (queue.some((j) => ['wait', 'prep', 'up', 'sync'].includes(j.status))) e.preventDefault();
+  if (isUploading()) e.preventDefault();
 });
 
 /* ================= 角色编辑 ================= */
@@ -847,8 +849,10 @@ export function lightbox(list, index) {
     if (a.kind === 'video') stage.innerHTML = `<video src="${fileUrl(a)}" controls autoplay style="max-width:94vw;max-height:100%"></video>`;
     else {
       // 先显示缩略图，原图加载后替换
-      stage.innerHTML = `<img src="${a.hasThumb ? `/api/assets/${a.id}/thumb?v=${a.updatedAt}` : fileUrl(a)}" alt="">`;
+      stage.innerHTML = `<img src="${a.hasThumb ? thumbUrl(a) : fileUrl(a)}" alt="">`;
       const img = $('img', stage);
+      // 直接按原图尺寸占位，缩略图换成原图时大小不会跳
+      if (a.width && a.height && stage.clientHeight) img.style.width = Math.min(innerWidth * 0.94, a.width, (stage.clientHeight * a.width) / a.height) + 'px';
       const full = new Image();
       full.onload = () => img.isConnected && list[i] === a && (img.src = full.src);
       full.src = fileUrl(a);
@@ -864,8 +868,21 @@ export function lightbox(list, index) {
     i = (i + d + list.length) % list.length;
     show();
   };
+  /** 图片从它在网格里的位置放大出来，关闭时缩回去 */
+  const fly = (open) => {
+    const img = $('img', stage);
+    const src = document.querySelector(`#grid .card[data-id="${list[i].id}"] .media img`);
+    if (!img || !src || reduced() || img.classList.contains('zoom')) return false;
+    const a = src.getBoundingClientRect(), b = img.getBoundingClientRect();
+    if (!a.width || !b.width || a.bottom < 0 || a.top > innerHeight) return false;
+    const at = { transform: `translate(${a.left + a.width / 2 - b.left - b.width / 2}px, ${a.top + a.height / 2 - b.top - b.height / 2}px) scale(${a.width / b.width})` };
+    img.animate(open ? [at, { transform: 'none' }] : [{ transform: 'none' }, at], { duration: open ? 380 : 220, easing: open ? spring('glide') : 'cubic-bezier(.4,0,.2,1)', fill: open ? 'none' : 'forwards' });
+    return true;
+  };
   const close = () => {
-    el.remove();
+    if (el.classList.contains('leaving')) return;
+    $$('video', stage).forEach((v) => v.pause());
+    leave(el, fly(false) ? 220 : 140);
     document.removeEventListener('keydown', key);
   };
   const key = (e) => {
@@ -879,4 +896,5 @@ export function lightbox(list, index) {
   stage.addEventListener('click', (e) => e.target === stage && close());
   document.body.append(el);
   show();
+  fly(true);
 }
