@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('cvDesktop', {
   platform: process.platform,
   /** Windows 11 云母背景（主进程决定，网页据此使用半透明背景） */
   mica: process.argv.includes('--cv-mica'),
+  canMica: process.argv.includes('--cv-can-mica'),
+  setMica: (on) => ipcRenderer.send('cv:mica', on),
   setTheme: (dark) => ipcRenderer.send('cv:theme', dark),
   /** items: [{ id, name, size, mime }] */
   prefetch: (items) => ipcRenderer.send('cv:prefetch', items),

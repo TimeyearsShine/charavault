@@ -1,9 +1,9 @@
 import {
   icon, $, $$, esc, h, api, toast, showMenu, closeMenu, confirmDialog, promptDialog, debounce, seeded,
   fmtSize, fmtDur, fmtDate, timeAgo, thumbUrl, fileUrl, KIND_ICON, KIND_NAME, CHAR_SECTIONS, IP_SECTIONS, SECTION_NAME,
-  coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta,
+  coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta, voiceInfo,
 } from './lib.js';
-import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers } from './dialogs.js';
+import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers, bulkImport, dropNotes } from './dialogs.js';
 
 /* ================= 状态 ================= */
 export const S = {
@@ -29,6 +29,8 @@ export const S = {
 const loaded = new Set(); // 已加载过的缩略图，避免重绘闪烁
 /** 桌面客户端（Electron）提供的接口；在浏览器里为 undefined */
 const DESK = window.cvDesktop;
+/** 与当前网页配套的客户端版本；更旧的客户端会在侧栏提示更新 */
+const DESKTOP_VERSION = '1.5.0';
 const deskItem = (a) => ({ id: a.id, name: a.name, size: a.size, mime: a.mime });
 async function copySelected(ids = [...S.sel]) {
   if (!DESK || !ids.length) return;
@@ -60,6 +62,7 @@ if (DESK) {
     if (wasRunning && !st.running && (st.downloaded || st.moved)) toast(`本地素材库已更新：下载 ${st.downloaded} 个${st.moved ? `，移动 ${st.moved} 个` : ''}${st.failed ? `，${st.failed} 个失败` : ''}`);
   });
   document.documentElement.classList.add('desktop', 'plat-' + DESK.platform);
+  if (DESK.setTheme) document.documentElement.classList.add('frameless'); // 1.4.0 起无系统标题栏
   if (DESK.mica) document.documentElement.classList.add('mica');
   DESK.setTheme?.(document.documentElement.dataset.theme === 'dark');
 }
@@ -104,6 +107,11 @@ async function boot() {
   await Promise.all([loadLibrary(), loadBaidu()]);
   await loadItems();
   connectEvents();
+  if (DESK) {
+    const v = (await DESK.info().catch(() => null))?.version || '0';
+    S.oldDesktop = v.localeCompare(DESKTOP_VERSION, undefined, { numeric: true }) < 0 ? v : null;
+    renderSide();
+  }
   if (DESK?.syncState) {
     S.sync = await DESK.syncState();
     renderSide();
@@ -165,7 +173,7 @@ function renderAuth(mode = 'login') {
 
 /* ================= 框架 ================= */
 function renderShell() {
-  $('#root').innerHTML = `<div class="app">
+  $('#root').innerHTML = `<div class="app ${localStorage.getItem('cv-side') === 'off' ? 'side-off' : ''}">
     <aside class="sidebar" id="side"></aside>
     <main class="main">
       <header class="topbar" id="top"></header>
@@ -348,8 +356,8 @@ function renderSide() {
   const st = stats || {};
   const b = S.baidu;
   el.innerHTML = `
-    <div class="brand"><div class="logo"><svg viewBox="0 0 24 24"><path d="M6 18.2 12 5.7l6 12.5M8.6 13.2h6.8"/></svg></div>
-      <div><b>CharaVault</b><small>角色素材库</small></div></div>
+    <div class="brand"><button class="icon-btn" data-act="nav" title="收起侧栏（Ctrl+B）">${icon('panel')}</button><span class="spacer"></span>
+      <button class="icon-btn" data-act="new-menu" title="新建">${icon('plus')}</button></div>
     <div class="side-scroll">
       <div class="side-sec" style="margin-top:4px">
         ${navItem({ type: 'all', label: '全部素材', ico: 'grid', count: st.total ?? 0 })}
@@ -380,6 +388,7 @@ function renderSide() {
         ${tags.slice(0, 40).map((t) => `<button class="${S.view.type === 'tag' && S.view.id === t.name ? 'on' : ''}" data-tag="${esc(t.name)}">#${esc(t.name)}</button>`).join('')}</div></div>` : ''}
     </div>
     <div class="side-foot">
+      ${S.oldDesktop ? `<button class="update-tip" data-act="get-desktop">${icon('download', 'sm')}<span>客户端有新版本<small>当前 ${esc(S.oldDesktop)}，点此下载 ${DESKTOP_VERSION}</small></span></button>` : ''}
       <div class="storage-mini">
         <div class="row"><span>${icon('server', 'sm')}服务器</span><span>${fmtSize(st.localBytes)}</span></div>
         <div class="row"><span>${icon('cloud', 'sm')}百度网盘</span><span>${
@@ -414,7 +423,7 @@ function renderTop() {
   const el = $('#top');
   if (!el) return;
   if (!el.firstChild) {
-    el.innerHTML = `<button class="icon-btn menu-btn" data-act="nav">${icon('menu')}</button>
+    el.innerHTML = `<button class="icon-btn menu-btn" data-act="nav" title="展开侧栏（Ctrl+B）">${icon('panel')}</button>
       <div class="title"><span data-title></span><span class="n" data-n></span></div>
       <div class="spacer"></div>
       <label class="search">${icon('search', 'sm')}<input class="input" placeholder="搜索名称、标签、角色、备注…" data-search><span class="kbd">/</span></label>
@@ -492,6 +501,7 @@ function renderIpHero(el) {
         <button class="btn sm" data-act="new-char-in" data-ip="${ip.id}">${icon('plus', 'sm')}角色</button>
         <button class="btn sm" data-act="new-sprite-in" data-ip="${ip.id}">${icon('plus', 'sm')}精灵</button>
         <button class="btn sm" data-act="new-scene-in" data-ip="${ip.id}">${icon('plus', 'sm')}场景</button>
+        <button class="btn sm" data-act="bulk" title="选择一个总文件夹，里面每个子文件夹对应一个角色">${icon('folder', 'sm')}批量导入</button>
         <button class="icon-btn" data-act="edit-ip" title="编辑">${icon('edit')}</button>
       </div>
     </div></section>`;
@@ -566,12 +576,30 @@ function masonryHtml(items, width) {
   return `<div class="masonry ${S.size < 180 ? 'compact' : ''}" style="--gap:${gap}px">${buckets.map((b) => `<div class="col">${b.join('')}</div>`).join('')}</div>`;
 }
 
+/** 语音分区：能识别出时长和风格的排成表格（行 = 风格，列 = 时长），其余照常显示 */
+function voiceHtml(items, width) {
+  const parsed = items.map((a) => ({ a, v: voiceInfo(a.name) || voiceInfo(a.originalName) }));
+  const hit = parsed.filter((x) => x.v);
+  const rest = parsed.filter((x) => !x.v).map((x) => x.a);
+  if (!hit.length) return masonryHtml(items, width);
+  const secs = [...new Set(hit.map((x) => x.v.sec))].sort((p, q) => p - q);
+  const styles = [...new Set(hit.map((x) => x.v.style))].sort((p, q) => p.localeCompare(q, 'zh'));
+  const cell = (a) => {
+    const on = S.playingId === a.id && S.audio && !S.audio.paused;
+    return `<div class="card vcell ${on ? 'playing' : ''} ${S.sel.has(a.id) ? 'sel' : ''}" data-id="${a.id}" data-audio="${a.id}" draggable="true" title="${esc(a.name)}">
+      <button class="play-btn" data-play="${a.id}">${icon(on ? 'pause' : 'play')}</button><span>${fmtDur(a.duration) || '--'}</span></div>`;
+  };
+  return `<div class="vtable-wrap"><table class="vtable"><thead><tr><th></th>${secs.map((s) => `<th>${s} 秒</th>`).join('')}</tr></thead>
+    <tbody>${styles.map((st) => `<tr><th>${esc(st)}</th>${secs.map((s) => `<td>${hit.filter((x) => x.v.sec === s && x.v.style === st).map((x) => cell(x.a)).join('') || '<i class="vnone"></i>'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    ${rest.length ? `<div style="margin-top:14px">${masonryHtml(rest, width)}</div>` : ''}`;
+}
+
 /** 一个分区：标题 + 网格（空分区显示投放区） */
 function sectionHtml(key, name, ic, items, width, hint) {
   return `<section class="folder-sec" data-sec="${key}">
     <div class="sec-h" data-drop-sec="${key}"><span class="sec-ic">${icon(ic, 'sm')}</span><b>${esc(name)}</b><span class="n">${items.length || ''}</span>
       <span class="spacer"></span><button class="btn ghost sm" data-upsec="${key}">${icon('upload', 'sm')}上传</button></div>
-    ${items.length ? masonryHtml(items, width) : `<div class="sec-empty" data-upsec="${key}">${icon('upload', 'sm')}<span>${esc(hint || `拖入文件，或点击上传${name}`)}</span></div>`}
+    ${items.length ? (key === 'voice' ? voiceHtml(items, width) : masonryHtml(items, width)) : `<div class="sec-empty" data-upsec="${key}">${icon('upload', 'sm')}<span>${esc(hint || `拖入文件，或点击上传${name}`)}</span></div>`}
   </section>`;
 }
 
@@ -1138,6 +1166,20 @@ function renderBatch() {
   );
 }
 
+/** 递归读取拖入的文件夹，返回 [{ file, dir }]，dir 为文件所在的文件夹名 */
+async function readEntries(entries, dir = '') {
+  const out = [];
+  for (const en of entries) {
+    if (en.isFile) out.push({ file: await new Promise((ok, no) => en.file(ok, no)), dir });
+    else {
+      const rd = en.createReader();
+      // readEntries 每次最多返回 100 个，要读到空为止
+      for (let part; (part = await new Promise((ok, no) => rd.readEntries(ok, no))).length; ) out.push(...(await readEntries(part, en.name)));
+    }
+  }
+  return out;
+}
+
 /* ================= 全局事件 ================= */
 function bindGlobal() {
   const root = $('.app');
@@ -1320,7 +1362,18 @@ function bindGlobal() {
     dz = null;
     depth = 0;
     $$('.drop-hot').forEach((x) => x.classList.remove('drop-hot'));
-    const files = [...e.dataTransfer.files];
+    const sec = secUnder(e);
+    // 拖入文件夹：角色 / 精灵 / 场景页里直接传进来；其他页面按文件夹名对应角色
+    const entries = [...(e.dataTransfer.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+    if (entries.some((x) => x.isDirectory)) {
+      readEntries(entries).then((list) => {
+        if (!list.length) return toast('文件夹是空的', 'err');
+        if (curChar()) return quickUpload(dropNotes(list.map((x) => x.file)), viewPreset(sec?.dataset.sec || undefined));
+        bulkImport(list, S.view.type === 'ip' ? S.view.id : null);
+      }).catch((err) => toast('读取文件夹失败：' + err.message, 'err'));
+      return;
+    }
+    const files = dropNotes([...e.dataTransfer.files]);
     if (!files.length) return;
     // 图片直接拖到角色 / 作品的大封面上：裁剪后设为封面
     if (e.target.closest?.('.hero-cover') && files[0].type.startsWith('image/')) {
@@ -1328,7 +1381,6 @@ function bindGlobal() {
       if (c) return setCoverFrom('char', c, files[0], c.name);
       if (S.view.type === 'ip') return setCoverFrom('ip', ipById(S.view.id), files[0], ipById(S.view.id).name);
     }
-    const sec = secUnder(e);
     if (sec) return quickUpload(files, viewPreset(sec.dataset.sec || undefined));
     openUpload(files, viewPreset());
   });
@@ -1348,6 +1400,7 @@ function bindGlobal() {
       e.preventDefault();
       return $('[data-search]').focus();
     }
+    if (e.key.toLowerCase() === 'b' && (e.ctrlKey || e.metaKey)) return (e.preventDefault(), actions.nav());
     if (typing) return e.key === 'Escape' && e.target.blur();
     if (e.key === 'Escape') (closeMenu(), clearSel());
     if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel.size) trashSelected();
@@ -1506,8 +1559,8 @@ function catItemMenu(anchor, id) {
   ]);
 }
 
-function pickFiles(cb) {
-  const inp = h('<input type="file" multiple hidden>');
+function pickFiles(cb, folder) {
+  const inp = h(`<input type="file" multiple hidden ${folder ? 'webkitdirectory' : ''}>`);
   inp.onchange = () => inp.files.length && cb([...inp.files]);
   document.body.append(inp);
   inp.click();
@@ -1552,7 +1605,12 @@ const actions = {
   xfer: () => toggleTransfers(),
   bind: () => settingsModal('baidu'),
   import: () => baiduImport(),
-  nav: () => $('.app').classList.toggle('nav-open'),
+  nav: () => {
+    if (innerWidth <= 820) return $('.app').classList.toggle('nav-open');
+    localStorage.setItem('cv-side', $('.app').classList.toggle('side-off') ? 'off' : 'on');
+  },
+  bulk: () => pickFiles((files) => bulkImport(files.map((f) => ({ file: f, dir: f.webkitRelativePath.split('/').slice(-2, -1)[0] || '' })), S.view.type === 'ip' ? S.view.id : null), true),
+  'get-desktop': () => window.open('https://github.com/TimeyearsShine/charavault/releases/latest'),
   sort: (btn) =>
     showMenu(btn, Object.entries(SORTS).map(([k, n]) => ({
       label: n, checked: S.sort === k,

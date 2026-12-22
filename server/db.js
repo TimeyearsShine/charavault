@@ -124,7 +124,7 @@ for (const t of ['characters', 'ips', 'skins']) addColumn(t, 'cover_v', 'INTEGER
 
 /** 角色文件夹的固定分区 / 作品 IP 下的公共分区 */
 export const CHAR_SECTIONS = { turnaround: '四视图', detail: '身体部位细节', expression: '表情差分', voice: '语音', standing: '角色立绘', weapon: '武器', prop: '道具', other: '其他' };
-export const IP_SECTIONS = { background: '背景图', setting: '设定资料', other: '其他' };
+export const IP_SECTIONS = { setting: '设定资料', other: '其他' };
 export const ALL_SECTIONS = { ...CHAR_SECTIONS, ...IP_SECTIONS };
 
 export const now = () => Date.now();
@@ -136,6 +136,13 @@ export function getSetting(key, fallback = null) {
 }
 export function setSetting(key, value) {
   db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
+}
+
+/* 「背景图」已由「场景」取代：原有素材移到「其他」；没有素材在用的「背景图」分类一并去掉（只执行一次） */
+if (!getSetting('migr_no_background')) {
+  db.exec(`UPDATE assets SET section = 'other' WHERE section = 'background';
+    DELETE FROM categories WHERE name = '背景图' AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.category_id = categories.id);`);
+  setSetting('migr_no_background', true);
 }
 
 /** 管理员 = 第一个注册的账号 */
@@ -159,6 +166,5 @@ export const DEFAULT_CATEGORIES = [
   ['立绘', 'image'],
   ['表情差分', 'smile'],
   ['语音', 'mic'],
-  ['背景图', 'mountain'],
   ['参考资料', 'book'],
 ];

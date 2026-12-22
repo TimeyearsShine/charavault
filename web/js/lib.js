@@ -51,6 +51,7 @@ const P = {
   logo: '<path d="M10 21.5 16 9l6 12.5M12.6 16.5h6.8" transform="translate(-4 -3.3)"/>',
   sword: '<path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="m13 19 6-6M16 16l4 4M19 21l2-2"/>',
   box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  panel: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
   turnaround: '<rect x="3" y="4" width="4" height="16" rx="1.5"/><rect x="10" y="4" width="4" height="16" rx="1.5"/><rect x="17" y="4" width="4" height="16" rx="1.5"/>',
@@ -69,7 +70,6 @@ export const CHAR_SECTIONS = [
   ['other', '其他', 'folder'],
 ];
 export const IP_SECTIONS = [
-  ['background', '背景图', 'mountain'],
   ['setting', '设定资料', 'book'],
   ['other', '其他', 'folder'],
 ];
@@ -80,6 +80,11 @@ export const KIND_META = {
   scene: { name: '场景', icon: 'mountain', hint: '按地点建文件夹，直接放图', example: '阿特拉斯咖啡店' },
 };
 export const kindMeta = (c) => KIND_META[c?.kind] || KIND_META.character;
+/** 从语音文件名里取出时长档位和风格：xx_05s_01_日常代表.wav / xx_语音_05s_日常代表_01.wav */
+export function voiceInfo(name) {
+  const m = /(?:^|_)(\d{1,3})s_(?:\d{1,3}_)?([^_.\d][^_.]*)/i.exec(name || '');
+  return m ? { sec: Number(m[1]), style: m[2] } : null;
+}
 export const SECTION_NAME = Object.fromEntries([...CHAR_SECTIONS, ...IP_SECTIONS].map(([k, n]) => [k, n]));
 
 export const icon = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${P[name] || P.file}</svg>`;

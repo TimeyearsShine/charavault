@@ -19,6 +19,83 @@ function namePreview(preset, section) {
   return null;
 }
 
+/** 和语音放在一起的 txt / csv（台词、清单）以及系统隐藏文件不上传 */
+export function dropNotes(files) {
+  const hasAudio = files.some((f) => AUDIO_RE.test(f.name));
+  const keep = files.filter((f) => !/^(thumbs\.db|desktop\.ini|\.ds_store)$/i.test(f.name) && !(hasAudio && /\.(txt|csv)$/i.test(f.name)));
+  const n = files.length - keep.length;
+  if (n) toast(`已跳过 ${n} 个文本 / 清单文件`, 'info');
+  return keep;
+}
+const AUDIO_RE = /\.(mp3|wav|ogg|flac|m4a|aac|opus|wma)$/i;
+/** 「199004_星辰神秘少女」→「星辰神秘少女」 */
+const folderToName = (d) => d.replace(/^\d+[A-Za-z]?[_\-\s]+/, '').trim();
+const normName = (s) => s.normalize('NFKC').replace(/[\s·・]/g, '').toLowerCase();
+
+/** 批量导入：每个文件夹对应一个角色，list = [{ file, dir }] */
+export function bulkImport(list, ipId) {
+  const kept = new Set(dropNotes(list.map((x) => x.file)));
+  const groups = new Map();
+  for (const { file, dir } of list) if (kept.has(file)) groups.set(dir, [...(groups.get(dir) || []), file]);
+  if (!groups.size) return toast('没有可上传的文件', 'err');
+  const pool = S.lib.characters.filter((c) => !ipId || c.ipId === ipId);
+  const rows = [...groups].map(([dir, files]) => {
+    const name = folderToName(dir) || dir || '（未命名）';
+    const m = pool.find((c) => normName(c.name) === normName(name));
+    return { dir, name, files, to: m ? String(m.id) : 'skip' };
+  }).sort((a, b) => (a.to === 'skip') - (b.to === 'skip'));
+  let storage = defaultStorage();
+  const body = h(`<div>
+    <div class="field"><label>存储位置</label><div class="seg" data-st><button data-store="local">${icon('server', 'sm')}服务器</button><button data-store="baidu" ${S.baidu.bound ? '' : 'disabled'}>${icon('cloud', 'sm')}百度网盘</button></div></div>
+    <div class="bulk-h"><span data-sum></span><button class="btn ghost sm" data-allnew>没对上的全部新建</button></div>
+    <div class="bulk-list">${rows.map((r, i) => `<div class="bulk-row"><div class="bn"><b>${esc(r.name)}</b><small>${esc(r.dir)} · ${r.files.length} 个文件</small></div>
+      <select class="select" data-r="${i}"><option value="skip">跳过</option><option value="new">新建角色「${esc(r.name)}」</option>${pool.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>`).join('')}</div>
+    <p class="muted" style="font-size:12.5px;margin:10px 0 0">语音会放进各角色「原皮」的语音分区。同名同大小、已经传过的文件会自动跳过，可以放心重复导入。</p></div>`);
+  const m = modal({ title: '批量导入到角色', wide: true, body, footer: `<button class="btn" data-x>取消</button><button class="btn primary" data-go>${icon('upload')}开始上传</button>` });
+  const sync = () => {
+    rows.forEach((r, i) => {
+      const s = $(`[data-r="${i}"]`, body);
+      s.value = r.to;
+      s.closest('.bulk-row').classList.toggle('off', r.to === 'skip');
+    });
+    const use = rows.filter((r) => r.to !== 'skip');
+    $('[data-sum]', body).textContent = `共 ${rows.length} 个文件夹，将导入 ${use.length} 个（${use.reduce((n, r) => n + r.files.length, 0)} 个文件），跳过 ${rows.length - use.length} 个`;
+    $('[data-go]', m.el).disabled = !use.length;
+    $$('[data-store]', body).forEach((b) => b.classList.toggle('on', b.dataset.store === storage));
+  };
+  $$('[data-r]', body).forEach((s) => (s.onchange = () => ((rows[s.dataset.r].to = s.value), sync())));
+  $$('[data-store]', body).forEach((b) => (b.onclick = () => ((storage = b.dataset.store), sync())));
+  $('[data-allnew]', body).onclick = () => (rows.forEach((r) => r.to === 'skip' && (r.to = 'new')), sync());
+  $('[data-x]', m.el).onclick = m.close;
+  sync();
+  $('[data-go]', m.el).onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    e.currentTarget.innerHTML = `${icon('loader', 'sm spin')}准备中…`;
+    let sent = 0, dup = 0;
+    try {
+      for (const r of rows) {
+        if (r.to === 'skip') continue;
+        let id = Number(r.to);
+        const have = new Set();
+        if (r.to === 'new') {
+          id = (await api('/characters', { method: 'POST', body: { name: r.name, ipId, kind: 'character', color: SWATCHES[(S.lib.characters.length + sent) % SWATCHES.length] } })).id;
+          r.to = String(id); // 中途失败再点一次时不会重复新建
+        } else for (const a of (await api(`/assets?character=${id}&limit=1000`)).items) have.add(`${a.originalName || a.name}|${a.size}`);
+        for (const f of r.files) {
+          if (have.has(`${f.name}|${f.size}`)) { dup++; continue; }
+          enqueue(f, { storage, characterIds: [id], catVal: 'auto', tags: [], section: 'auto', autoName: autoNameOn() });
+          sent++;
+        }
+      }
+      toast(`开始上传 ${sent} 个文件${dup ? `，跳过 ${dup} 个已有的` : ''}`);
+    } catch (err) {
+      toast('批量导入中断：' + err.message, 'err', 6000);
+    }
+    m.close();
+    loadLibrary();
+  };
+}
+
 /** 直接上传到某个文件夹 / 分区，不弹窗 */
 export function quickUpload(files, preset) {
   if (!files.length) return;
@@ -397,7 +474,7 @@ export function ipModal(ip) {
     <div class="field"><label>作品名称</label><input class="input" data-n value="${esc(ip?.name || '')}" placeholder="例如：鸣潮、原创企划《xxx》" maxlength="40"></div>
     <div class="field"><label>代表色</label>${swatchHtml(color)}</div>
     <div class="field"><label>简介 / 世界观</label><textarea class="textarea" data-d rows="6" placeholder="世界观、阵营、时间线……">${esc(ip?.description || '')}</textarea></div>
-    ${edit ? coverRowHtml('ip', ip) : '<p class="muted" style="font-size:12.5px;margin:0">作品下可以创建角色（带四视图、表情差分、语音等分区）和精灵（直接放图），还可以放背景图等公共素材。</p>'}
+    ${edit ? coverRowHtml('ip', ip) : '<p class="muted" style="font-size:12.5px;margin:0">作品下可以创建角色（带四视图、表情差分、语音等分区）和精灵（直接放图），还可以放设定资料等公共素材。</p>'}
   </div>`);
   colorPicker(body, color, (v) => (color = v));
   const m = modal({
@@ -487,6 +564,8 @@ function renderGeneral(el) {
   el.innerHTML = `
     <div class="setting-row"><div class="t"><b>外观</b><small>深色 / 浅色 / 跟随系统</small></div>
       <div class="seg">${[['dark', '深色', 'moon'], ['light', '浅色', 'sun'], ['system', '跟随系统', 'settings']].map(([k, n, i]) => `<button data-th="${k}" class="${theme === k ? 'on' : ''}">${icon(i, 'sm')}${n}</button>`).join('')}</div></div>
+    ${window.cvDesktop?.canMica ? `<div class="setting-row"><div class="t"><b>云母背景</b><small>窗口透出桌面颜色，切换后软件会自动重启</small></div>
+      <div class="seg">${[[true, '开启'], [false, '关闭']].map(([k, n]) => `<button data-mica="${k}" class="${window.cvDesktop.mica === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>` : ''}
     <div class="setting-row"><div class="t"><b>默认存储位置</b><small>上传时默认选中的位置</small></div>
       <div class="seg">${[['local', '服务器'], ['baidu', '百度网盘']].map(([k, n]) => `<button data-ds="${k}" class="${(S.me.settings.defaultStorage || 'local') === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>
     <div class="setting-row"><div class="t"><b>上传时自动命名</b><small>上传到角色 / 精灵 / 作品文件夹时，自动命名为「角色名_分区_01」</small></div>
@@ -497,6 +576,7 @@ function renderGeneral(el) {
       <button class="btn danger sm" data-empty ${st.trash ? '' : 'disabled'}>清空回收站</button></div>
     <div class="setting-row"><div class="t"><b>快捷键</b><small><span class="kbd">/</span> 搜索 · <span class="kbd">空格</span> 预览 · <span class="kbd">Del</span> 删除 · <span class="kbd">Ctrl+A</span> 全选 · <span class="kbd">Ctrl+V</span> 粘贴上传 · <span class="kbd">← →</span> 切换</small></div></div>`;
   $$('[data-th]', el).forEach((b) => (b.onclick = () => (setTheme(b.dataset.th), renderGeneral(el))));
+  $$('[data-mica]', el).forEach((b) => (b.onclick = () => window.cvDesktop.mica !== (b.dataset.mica === 'true') && window.cvDesktop.setMica(b.dataset.mica === 'true')));
   $$('[data-ds]', el).forEach(
     (b) =>
       (b.onclick = async () => {

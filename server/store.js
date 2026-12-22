@@ -88,10 +88,17 @@ const cleanPart = (s) => String(s).replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 40) 
 
 /**
  * 自动命名：角色名_分区_序号，例如 星临者_四视图_01.png
- * 精灵：奇波_01.png；作品公共素材：鸣潮_背景图_01.png
+ * 精灵：奇波_01.png；作品公共素材：鸣潮_设定资料_01.png
+ * 语音带有时长和风格时保留：星临者_语音_05s_日常代表_01.wav
  * 序号取同前缀已有文件的最大值 + 1（同步执行，并发上传也不会重号）
  */
-export function autoName(userId, meta, section, ext) {
+/** 从「xx_05s_01_日常代表.wav」这类文件名里取出时长和风格 */
+export function voiceInfo(name) {
+  const m = /(?:^|_)(\d{1,3})s_(?:\d{1,3}_)?([^_.\d][^_.]*)/i.exec(name || '');
+  return m ? { sec: m[1].padStart(2, '0'), style: m[2] } : null;
+}
+
+export function autoName(userId, meta, section, ext, original) {
   const charId = Number(meta.characterIds?.[0]) || null;
   const ch = charId ? db.prepare('SELECT name, kind FROM characters WHERE id = ? AND user_id = ?').get(charId, userId) : null;
   let prefix;
@@ -105,6 +112,8 @@ export function autoName(userId, meta, section, ext) {
     if (!ip) return null;
     prefix = `${cleanPart(ip.name)}_${ALL_SECTIONS[section] || '其他'}`;
   } else return null;
+  const v = ch?.kind === 'character' && section === 'voice' && voiceInfo(original);
+  if (v) prefix += `_${v.sec}s_${cleanPart(v.style)}`;
   const like = prefix.replace(/[%_!]/g, (m) => '!' + m) + '!_%';
   const re = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}_(\\d+)(\\.|$)`);
   let max = 0;
@@ -137,7 +146,7 @@ export async function createFromUpload(user, file, thumbFile, meta) {
   const storage = meta.storage === 'baidu' ? 'baidu' : 'local';
   const t = now();
   // 命名与插入在同一个同步段内完成，保证序号不重复
-  const name = (meta.autoName !== false && autoName(user.id, meta, placementSection(meta, kind), ext)) || original;
+  const name = (meta.autoName !== false && autoName(user.id, meta, placementSection(meta, kind), ext, original)) || original;
 
   const id = Number(
     insAsset.run(user.id, name, kind, mime, ext, file.size, num(meta.width), num(meta.height), num(meta.duration),

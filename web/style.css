@@ -719,10 +719,10 @@ svg.i.lg { width: 22px; height: 22px; }
 html.desktop .topbar, html.desktop .brand, html.desktop .insp-head { -webkit-app-region: drag; user-select: none; }
 html.desktop .topbar :is(button, input, label, a, .search), html.desktop .insp-head button, html.desktop .brand button { -webkit-app-region: no-drag; }
 /* Windows：给右上角的系统按钮（约 138px）留位置 */
-html.plat-win32 .topbar { padding-right: 150px; }
-html.plat-win32 .app:has(.inspector:not(.closed):not(.multi)) .topbar { padding-right: 18px; }
-html.plat-win32 .insp-head { padding-right: 148px; }
-html.plat-win32 .xfer-pop { margin-top: 0; }
+html.frameless.plat-win32 .topbar { padding-right: 150px; }
+html.frameless.plat-win32 .app:has(.inspector:not(.closed):not(.multi)) .topbar { padding-right: 18px; }
+html.frameless.plat-win32 .insp-head { padding-right: 148px; }
+html.frameless.plat-win32 .xfer-pop { margin-top: 0; }
 /* macOS：给左上角红绿灯留位置 */
 html.plat-darwin .brand { padding-top: 46px; }
 
@@ -733,3 +733,43 @@ html.mica .main { background: color-mix(in srgb, var(--bg) 72%, transparent); }
 html.mica .inspector { background: color-mix(in srgb, var(--panel) 70%, transparent); }
 html.mica .topbar { background: transparent; backdrop-filter: none; }
 html.mica .sec-h { background: transparent; }
+
+/* ---- 侧栏收起 ---- */
+.brand { height: var(--topbar-h); padding: 0 12px; flex: none; }
+.brand .spacer { flex: 1; }
+@media (min-width: 821px) {
+  .app.side-off { grid-template-columns: 1fr auto; }
+  .app.side-off .sidebar { display: none; }
+  .app.side-off .menu-btn { display: inline-grid; }
+  html.plat-darwin .app.side-off .topbar { padding-left: 88px; }
+}
+@media (min-width: 821px) and (max-width: 1180px) { .app.side-off { grid-template-columns: 1fr; } }
+html.plat-darwin .brand { height: 84px; }
+.update-tip { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 10px; text-align: left; font-size: 12.5px; font-weight: 500; background: var(--active); color: var(--text); }
+.update-tip small { display: block; font-weight: 400; font-size: 11.5px; color: var(--muted); }
+
+/* ---- 语音表格 ---- */
+.vtable-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
+.vtable { width: 100%; border-collapse: collapse; font-size: 13px; }
+.vtable th { font-weight: 500; color: var(--muted); text-align: left; padding: 9px 12px; white-space: nowrap; font-size: 12.5px; }
+.vtable tbody th { color: var(--text); font-size: 13px; }
+.vtable tbody tr { border-top: 1px solid var(--border); }
+.vtable td { padding: 5px 6px; min-width: 92px; vertical-align: middle; }
+.card.vcell { display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 5px; border-radius: 10px; background: var(--bg-2); overflow: visible; font-variant-numeric: tabular-nums; color: var(--text-2); animation: none; }
+.card.vcell + .vcell { margin-top: 5px; }
+.card.vcell:hover { transform: none; box-shadow: none; }
+.card.vcell .play-btn { width: 28px; height: 28px; background: var(--elev); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
+.card.vcell .play-btn svg { width: 12px; height: 12px; }
+.card.vcell.playing { background: var(--active); color: var(--text); }
+.card.vcell.playing .play-btn { background: var(--accent); color: #fff; }
+.vnone { display: block; width: 12px; height: 1px; background: var(--border-2); margin-left: 14px; }
+
+/* ---- 批量导入 ---- */
+.bulk-h { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--text-2); margin-bottom: 6px; }
+.bulk-list { border: 1px solid var(--border); border-radius: 12px; max-height: 44vh; overflow: auto; }
+.bulk-row { display: grid; grid-template-columns: 1fr 220px; gap: 12px; align-items: center; padding: 8px 12px; }
+.bulk-row + .bulk-row { border-top: 1px solid var(--border); }
+.bulk-row.off .bn { opacity: .5; }
+.bulk-row .bn b { display: block; font-weight: 500; }
+.bulk-row .bn small { color: var(--muted); font-size: 12px; }
+@media (max-width: 820px) { .bulk-row { grid-template-columns: 1fr; } }

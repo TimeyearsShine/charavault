@@ -17,6 +17,7 @@ const os = require('node:os');
 // Windows 11 22H2（build 22621）起支持云母（Mica）材质
 const winBuild = process.platform === 'win32' ? Number(os.release().split('.')[2]) || 0 : 0;
 const canMica = winBuild >= 22621;
+const useMica = () => canMica && readSettings().mica !== false;
 const TITLE_H = 60; // 与网页顶栏同高
 const overlay = (dark) => ({ color: '#00000000', symbolColor: dark ? '#c9ccd6' : '#3a3d4a', height: TITLE_H });
 // 开发调试：用独立的数据目录启动第二个实例
@@ -66,7 +67,7 @@ function createWindow() {
     // 无边框：系统标题栏、菜单栏隐藏，由网页顶栏充当标题栏，右上角保留系统的最小化 / 最大化 / 关闭按钮
     titleBarStyle: 'hidden',
     ...(isMac ? { trafficLightPosition: { x: 18, y: 22 } } : { titleBarOverlay: overlay(s.dark !== false) }),
-    ...(canMica ? { backgroundMaterial: 'mica', backgroundColor: '#00000000' } : { backgroundColor: s.dark === false ? '#f5f5f8' : '#0d0e12' }),
+    ...(useMica() ? { backgroundMaterial: 'mica', backgroundColor: '#00000000' } : { backgroundColor: s.dark === false ? '#f5f5f8' : '#0d0e12' }),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -75,7 +76,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
-      additionalArguments: canMica ? ['--cv-mica'] : [],
+      additionalArguments: [...(canMica ? ['--cv-can-mica'] : []), ...(useMica() ? ['--cv-mica'] : [])],
     },
   });
   if (s.maximized) win.maximize();
@@ -380,6 +381,13 @@ ipcMain.handle('cv:reveal', async (e, item) => {
 });
 
 ipcMain.handle('cv:info', () => ({ version: app.getVersion(), server: serverUrl(), platform: process.platform }));
+// 开关云母效果（重建窗口后生效，这里直接重启应用）
+ipcMain.on('cv:mica', (e, on) => {
+  if (!fromServer(e) || !canMica) return;
+  writeSettings({ mica: !!on });
+  app.relaunch();
+  app.quit();
+});
 // 网页切换深色 / 浅色时，同步窗口按钮颜色与云母色调
 ipcMain.on('cv:theme', (e, dark) => {
   if (!win || win.isDestroyed()) return;
@@ -387,7 +395,7 @@ ipcMain.on('cv:theme', (e, dark) => {
   if (readSettings().dark !== dark) writeSettings({ dark });
   nativeTheme.themeSource = dark ? 'dark' : 'light';
   if (!isMac) win.setTitleBarOverlay(overlay(dark));
-  if (!canMica) win.setBackgroundColor(dark ? '#0d0e12' : '#f5f5f8');
+  if (!useMica()) win.setBackgroundColor(dark ? '#0d0e12' : '#f5f5f8');
 });
 ipcMain.on('cv:change-server', () => loadSetup());
 
