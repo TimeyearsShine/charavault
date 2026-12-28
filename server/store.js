@@ -80,6 +80,10 @@ export function validSkin(userId, skinId, characterId) {
   if (!s || (characterId && s.character_id !== Number(characterId))) return null;
   return s.id;
 }
+export function validBgm(userId, id) {
+  if (!id || id === 'none') return null;
+  return db.prepare('SELECT id FROM bgm_cats WHERE id = ? AND user_id = ?').get(Number(id), userId)?.id ?? null;
+}
 const metaSkin = (userId, meta) => validSkin(userId, meta.skinId, Number(meta.characterIds?.[0]) || null);
 
 const placementSection = (meta, kind) => (meta.section === 'auto' || meta.section === undefined ? resolveSection(meta, kind) : validSection(meta.section));
@@ -126,11 +130,12 @@ export function autoName(userId, meta, section, ext, original) {
 
 /** 把素材的分区 / 作品 IP 写入（新建后调用） */
 function setPlacement(userId, id, meta, kind) {
-  db.prepare('UPDATE assets SET section = ?, ip_id = ?, skin_id = ? WHERE id = ?').run(
+  db.prepare('UPDATE assets SET section = ?, ip_id = ?, skin_id = ?, bgm_id = ? WHERE id = ?').run(
     placementSection(meta, kind),
     // 角色 / 精灵文件夹里的素材通过角色归属作品，不再算作品的公共素材
     meta.characterIds?.length ? null : validIp(userId, meta.ipId),
     metaSkin(userId, meta),
+    meta.section === 'bgm' ? validBgm(userId, meta.bgmId) : null,
     id,
   );
 }
@@ -166,7 +171,7 @@ export async function createFromUpload(user, file, thumbFile, meta) {
       const placed = getRaw(user.id, id);
       const r = await baidu.upload(
         user.id, file.path,
-        newRemotePath(user, id, name, { characterId: Number(meta.characterIds?.[0]) || null, ipId: placed.ip_id, section: placed.section, skinId: placed.skin_id }),
+        newRemotePath(user, id, name, { characterId: Number(meta.characterIds?.[0]) || null, ipId: placed.ip_id, section: placed.section, skinId: placed.skin_id, bgmId: placed.bgm_id }),
       );
       db.prepare("UPDATE assets SET storage_path = ?, baidu_fsid = ?, status = 'ready' WHERE id = ?").run(r.path, r.fsid, id);
       await rmQuiet(file.path);
@@ -189,6 +194,7 @@ export async function createFromUpload(user, file, thumbFile, meta) {
 export async function createFromBaidu(user, item, meta) {
   const ext = extOf(item.name);
   const kind = detectKind('', ext);
+  if (meta.section === 'bgm' && kind !== 'audio') return null;
   const dup = db.prepare('SELECT id FROM assets WHERE user_id = ? AND baidu_fsid = ? AND deleted_at IS NULL').get(user.id, String(item.fsid));
   if (dup) return null;
   const mime =
@@ -218,7 +224,7 @@ export async function moveStorage(user, id, to) {
   const a = getRaw(user.id, id);
   if (!a || a.storage === to) return getAsset(user.id, id);
   if (to === 'baidu') {
-    const r = await baidu.upload(user.id, localAbs(a.storage_path), newRemotePath(user, id, a.name, { characterId: firstChar(id), ipId: a.ip_id, section: a.section, skinId: a.skin_id }));
+    const r = await baidu.upload(user.id, localAbs(a.storage_path), newRemotePath(user, id, a.name, { characterId: firstChar(id), ipId: a.ip_id, section: a.section, skinId: a.skin_id, bgmId: a.bgm_id }));
     db.prepare("UPDATE assets SET storage = 'baidu', storage_path = ?, baidu_fsid = ?, updated_at = ? WHERE id = ?").run(r.path, r.fsid, now(), id);
     await rmQuiet(localAbs(a.storage_path));
   } else {

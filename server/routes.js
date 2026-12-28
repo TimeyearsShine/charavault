@@ -151,7 +151,9 @@ api.get('/library', (req, res) => {
         SUM(CASE WHEN storage='baidu' THEN 1 ELSE 0 END) baidu,
         COALESCE(SUM(CASE WHEN storage='local' THEN size ELSE 0 END),0) localBytes,
         COALESCE(SUM(CASE WHEN storage='baidu' THEN size ELSE 0 END),0) baiduBytes,
-        SUM(CASE WHEN category_id IS NULL THEN 1 ELSE 0 END) uncategorized,
+        SUM(CASE WHEN category_id IS NULL AND section IS NOT 'bgm' THEN 1 ELSE 0 END) uncategorized,
+        SUM(CASE WHEN section = 'bgm' THEN 1 ELSE 0 END) bgm,
+        SUM(CASE WHEN section = 'bgm' AND bgm_id IS NULL THEN 1 ELSE 0 END) bgmNone,
         SUM(CASE WHEN kind='image' THEN 1 ELSE 0 END) image,
         SUM(CASE WHEN kind='audio' THEN 1 ELSE 0 END) audio,
         SUM(CASE WHEN kind='video' THEN 1 ELSE 0 END) video,
@@ -161,7 +163,7 @@ api.get('/library', (req, res) => {
     .get(uid);
   stats.trash = db.prepare('SELECT COUNT(*) n FROM assets WHERE user_id = ? AND deleted_at IS NOT NULL').get(uid).n;
   stats.noCharacter = db
-    .prepare('SELECT COUNT(*) n FROM assets a WHERE user_id = ? AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM asset_characters ac WHERE ac.asset_id = a.id)')
+    .prepare("SELECT COUNT(*) n FROM assets a WHERE user_id = ? AND deleted_at IS NULL AND section IS NOT 'bgm' AND NOT EXISTS (SELECT 1 FROM asset_characters ac WHERE ac.asset_id = a.id)")
     .get(uid).n;
   for (const k in stats) stats[k] = Number(stats[k] || 0);
   const skins = db
@@ -171,7 +173,13 @@ api.get('/library', (req, res) => {
     )
     .all(uid)
     .map((s) => ({ id: s.id, characterId: s.character_id, name: s.name, count: s.count, coverV: s.cover_v || null }));
-  res.json({ ips, characters, skins, categories, tags, stats });
+  const bgmCats = db
+    .prepare(
+      `SELECT b.id, b.name, (SELECT COUNT(*) FROM assets a WHERE a.bgm_id = b.id AND a.section = 'bgm' AND a.deleted_at IS NULL) AS count
+       FROM bgm_cats b WHERE b.user_id = ? ORDER BY b.sort, b.id`,
+    )
+    .all(uid);
+  res.json({ ips, characters, skins, bgmCats, categories, tags, stats });
 });
 
 /* ---------------- 作品 IP ---------------- */
@@ -215,6 +223,42 @@ api.delete('/ips/:id', (req, res) => {
   });
   broadcast(uid, 'library');
   broadcast(uid, 'assets');
+  res.json({ ok: true });
+});
+
+/* ---------------- BGM 分类 ---------------- */
+api.post('/bgm-cats', (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 40);
+  if (!name) return bad(res, '请输入分类名');
+  const uid = req.user.id;
+  // 同名直接复用，方便按文件夹批量导入
+  const same = db.prepare('SELECT id FROM bgm_cats WHERE user_id = ? AND name = ?').get(uid, name);
+  if (same) return res.json({ id: same.id, existed: true });
+  const sort = db.prepare('SELECT COALESCE(MAX(sort),0)+1 s FROM bgm_cats WHERE user_id = ?').get(uid).s;
+  const id = Number(db.prepare('INSERT INTO bgm_cats (user_id, name, sort, created_at) VALUES (?, ?, ?, ?)').run(uid, name, sort, now()).lastInsertRowid);
+  broadcast(uid, 'library');
+  res.json({ id });
+});
+
+api.patch('/bgm-cats/:id', (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 40);
+  if (!name) return bad(res, '请输入分类名');
+  const r = db.prepare('UPDATE bgm_cats SET name = ? WHERE id = ? AND user_id = ?').run(name, Number(req.params.id), req.user.id);
+  if (!r.changes) return bad(res, '分类不存在', 404);
+  broadcast(req.user.id, 'library');
+  res.json({ ok: true });
+});
+
+/** 删除分类：里面的 BGM 变为未分类，不会被删除 */
+api.delete('/bgm-cats/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!db.prepare('SELECT 1 FROM bgm_cats WHERE id = ? AND user_id = ?').get(id, req.user.id)) return bad(res, '分类不存在', 404);
+  tx(() => {
+    db.prepare('UPDATE assets SET bgm_id = NULL WHERE bgm_id = ?').run(id);
+    db.prepare('DELETE FROM bgm_cats WHERE id = ?').run(id);
+  });
+  broadcast(req.user.id, 'library');
+  broadcast(req.user.id, 'assets');
   res.json({ ok: true });
 });
 
@@ -450,6 +494,7 @@ api.patch('/assets/:id', (req, res) => {
     );
     if (b.section !== undefined) db.prepare('UPDATE assets SET section = ? WHERE id = ?').run(store.validSection(b.section), id);
     if (b.ipId !== undefined) db.prepare('UPDATE assets SET ip_id = ? WHERE id = ?').run(store.validIp(req.user.id, b.ipId), id);
+    if (b.bgmId !== undefined && a.section === 'bgm') db.prepare('UPDATE assets SET bgm_id = ? WHERE id = ?').run(store.validBgm(req.user.id, b.bgmId), id);
     if (b.skinId !== undefined) db.prepare('UPDATE assets SET skin_id = ? WHERE id = ?').run(store.validSkin(req.user.id, b.skinId), id);
     if (Array.isArray(b.tags)) store.setTags(req.user.id, id, b.tags);
     if (Array.isArray(b.characterIds)) store.setCharacters(req.user.id, id, b.characterIds);
@@ -468,7 +513,7 @@ api.post(
     const uid = req.user.id;
     const own = ids.map(Number).filter((id) => getRaw(uid, id));
     const errors = [];
-    if (['trash', 'restore', 'favorite', 'category', 'addCharacter', 'removeCharacter', 'addTag', 'removeTag', 'rating', 'section', 'ip', 'place'].includes(action)) {
+    if (['trash', 'restore', 'favorite', 'category', 'addCharacter', 'removeCharacter', 'addTag', 'removeTag', 'rating', 'section', 'ip', 'place', 'bgm'].includes(action)) {
       tx(() => {
         for (const id of own) {
           if (action === 'trash') db.prepare('UPDATE assets SET deleted_at = ? WHERE id = ?').run(now(), id);
@@ -481,6 +526,13 @@ api.post(
           if (action === 'addTag') store.addTags(uid, id, [value]);
           if (action === 'removeTag') store.removeTag(uid, id, value);
           if (action === 'section') db.prepare('UPDATE assets SET section = ?, updated_at = ? WHERE id = ?').run(store.validSection(value), now(), id);
+          // 放进 BGM：只收音频，同时解除和角色 / 作品的关联
+          if (action === 'bgm' && getRaw(uid, id).kind === 'audio') {
+            db.prepare('DELETE FROM asset_characters WHERE asset_id = ?').run(id);
+            db.prepare("UPDATE assets SET section = 'bgm', bgm_id = ?, ip_id = NULL, skin_id = NULL, category_id = NULL, updated_at = ? WHERE id = ?").run(store.validBgm(uid, value), now(), id);
+          }
+          // 反过来，把 BGM 放进角色 / 作品时，就不再是 BGM
+          if (['addCharacter', 'ip', 'place'].includes(action)) db.prepare("UPDATE assets SET section = ?, bgm_id = NULL WHERE id = ? AND section = 'bgm'").run(action === 'ip' ? 'other' : 'voice', id);
           if (action === 'ip') db.prepare('UPDATE assets SET ip_id = ?, updated_at = ? WHERE id = ?').run(store.validIp(uid, value), now(), id);
           // 放进某个文件夹：{ characterId?, ipId?, section? }
           if (action === 'place') {
@@ -556,16 +608,18 @@ api.get('/sync/manifest', (req, res) => {
   const skins = new Map(db.prepare('SELECT id, name FROM skins WHERE user_id = ?').all(uid).map((r) => [r.id, r.name]));
   const rows = db
     .prepare(
-      `SELECT a.id, a.name, a.size, a.updated_at, a.section, a.ip_id, a.skin_id,
+      `SELECT a.id, a.name, a.size, a.updated_at, a.section, a.ip_id, a.skin_id, a.bgm_id,
         (SELECT character_id FROM asset_characters WHERE asset_id = a.id ORDER BY rowid LIMIT 1) AS char_id
        FROM assets a WHERE a.user_id = ? AND a.deleted_at IS NULL AND a.status = 'ready' ORDER BY a.id`,
     )
     .all(uid);
+  const bgm = new Map(db.prepare('SELECT id, name FROM bgm_cats WHERE user_id = ?').all(uid).map((r) => [r.id, r.name]));
   const used = new Set();
   const items = rows.map((a) => {
     const ch = chars.get(a.char_id);
     let dir;
-    if (ch) {
+    if (a.section === 'bgm') dir = ['BGM', clean(bgm.get(a.bgm_id) || '未分类')];
+    else if (ch) {
       const ip = clean(ips.get(ch.ip_id) || '未归属作品');
       if (ch.kind === 'scene') dir = [ip, '场景', clean(ch.name)];
       else if (ch.kind === 'sprite') dir = [ip, '精灵', clean(ch.name)];
@@ -635,10 +689,10 @@ api.get(
 api.post(
   '/baidu/import',
   h(async (req, res) => {
-    const { items = [], categoryId, characterIds = [], tags = [], section, ipId, skinId } = req.body || {};
+    const { items = [], categoryId, characterIds = [], tags = [], section, ipId, skinId, bgmId } = req.body || {};
     let created = 0;
     for (const it of items.filter((i) => !i.isdir)) {
-      if (await store.createFromBaidu(req.user, it, { categoryId, characterIds, tags, section: section || 'auto', ipId, skinId })) created++;
+      if (await store.createFromBaidu(req.user, it, { categoryId, characterIds, tags, section: section || 'auto', ipId, skinId, bgmId })) created++;
     }
     broadcast(req.user.id, 'assets');
     broadcast(req.user.id, 'library');

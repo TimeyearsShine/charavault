@@ -33,6 +33,56 @@ const AUDIO_RE = /\.(mp3|wav|ogg|flac|m4a|aac|opus|wma)$/i;
 const folderToName = (d) => d.replace(/^\d+[A-Za-z]?[_\-\s]+/, '').trim();
 const normName = (s) => s.normalize('NFKC').replace(/[\s·・]/g, '').toLowerCase();
 
+/** 已经在 BGM 里的（同名同大小）跳过；非音频跳过。返回要传的文件 */
+async function newBgmOnly(files) {
+  const audio = files.filter((f) => AUDIO_RE.test(f.name) || f.type.startsWith('audio/'));
+  const have = new Set((await api('/assets?bgm=any&limit=1000')).items.map((a) => `${a.originalName || a.name}|${a.size}`));
+  const fresh = audio.filter((f) => !have.has(`${f.name}|${f.size}`));
+  const notes = [files.length - audio.length ? `${files.length - audio.length} 个不是音频` : '', audio.length - fresh.length ? `${audio.length - fresh.length} 首已经有了` : ''].filter(Boolean);
+  if (notes.length) toast('已跳过：' + notes.join('，'), fresh.length ? 'info' : 'err', 4000);
+  return fresh;
+}
+const queueBgm = (f, bgmId) => enqueue(f, { storage: defaultStorage(), characterIds: [], catVal: '', tags: [], section: 'bgm', bgmId, autoName: false });
+
+/** 上传 BGM：保留原曲名，直接放进当前分类 */
+export async function uploadBgm(files, preset) {
+  try {
+    const list = await newBgmOnly(files);
+    if (!list.length) return;
+    list.forEach((f) => queueBgm(f, preset.bgmId));
+    toast(`正在上传 ${list.length} 首到「${preset.label}」`, 'info');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+/** 拖入文件夹：在某个分类里 → 全部放进该分类；在「全部」里 → 每个子文件夹对应一个分类 */
+export async function importBgmFolders(list, roots, preset) {
+  if (preset.bgmId) return uploadBgm(list.map((x) => x.file), preset);
+  try {
+    const dirOf = new Map(list.map((x) => [x.file, x.dir]));
+    const files = await newBgmOnly(list.map((x) => x.file));
+    if (!files.length) return;
+    // 拖的是「总文件夹」时，直接放在它下面的散曲归到未分类
+    const nested = files.some((f) => dirOf.get(f) && !roots.includes(dirOf.get(f)));
+    const groups = new Map();
+    for (const f of files) {
+      const d = dirOf.get(f);
+      const name = !d || (nested && roots.includes(d)) ? '' : d.slice(0, 40);
+      groups.set(name, [...(groups.get(name) || []), f]);
+    }
+    const names = [...groups].map(([n, l]) => `${n || '未分类'}（${l.length}）`).join('、');
+    if (!(await confirmDialog('导入 BGM', `共 ${files.length} 首，按文件夹分到：${names}。没有的分类会自动新建。`, { ok: '开始导入' }))) return;
+    for (const [n, l] of groups) {
+      const id = n ? (await api('/bgm-cats', { method: 'POST', body: { name: n } })).id : null;
+      l.forEach((f) => queueBgm(f, id));
+    }
+    toast(`正在上传 ${files.length} 首 BGM`, 'info');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
 /** 批量导入：每个文件夹对应一个角色，list = [{ file, dir }] */
 export function bulkImport(list, ipId) {
   const kept = new Set(dropNotes(list.map((x) => x.file)));
@@ -234,7 +284,7 @@ async function runJob(job) {
     const form = new FormData();
     form.append('meta', JSON.stringify({
       ...meta, storage: job.opts.storage, characterIds: job.opts.characterIds, categoryId: pickCategory(job.file, job.opts.catVal), tags: job.opts.tags,
-      section: job.opts.section, ipId: job.opts.ipId, skinId: job.opts.skinId, autoName: job.opts.autoName,
+      section: job.opts.section, ipId: job.opts.ipId, skinId: job.opts.skinId, bgmId: job.opts.bgmId, autoName: job.opts.autoName,
     }));
     if (thumb) form.append('thumb', thumb, 'thumb.webp');
     form.append('file', job.file, job.file.name);
@@ -818,7 +868,7 @@ export function baiduImport(startDir = '/') {
     e.target.innerHTML = `${icon('loader', 'sm spin')}导入中…`;
     try {
       const ch = $('[data-ch]', body).value;
-      const r = await api('/baidu/import', { method: 'POST', body: { items: [...picked.values()], characterIds: ch ? [Number(ch)] : [], categoryId: $('[data-ca]', body).value || null } });
+      const r = await api('/baidu/import', { method: 'POST', body: { items: [...picked.values()], characterIds: ch ? [Number(ch)] : [], categoryId: $('[data-ca]', body).value || null, ...(S.view.type === 'bgm' && !ch ? { section: 'bgm', bgmId: Number(S.view.id) || null } : {}) } });
       m.close();
       toast(`导入 ${r.created} 项${r.skipped ? `，跳过 ${r.skipped} 项已存在` : ''}`);
       await loadLibrary();

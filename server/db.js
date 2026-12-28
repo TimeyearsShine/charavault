@@ -125,7 +125,17 @@ for (const t of ['characters', 'ips', 'skins']) addColumn(t, 'cover_v', 'INTEGER
 /** 角色文件夹的固定分区 / 作品 IP 下的公共分区 */
 export const CHAR_SECTIONS = { turnaround: '四视图', detail: '身体部位细节', expression: '表情差分', voice: '语音', standing: '角色立绘', weapon: '武器', prop: '道具', other: '其他' };
 export const IP_SECTIONS = { setting: '设定资料', other: '其他' };
-export const ALL_SECTIONS = { ...CHAR_SECTIONS, ...IP_SECTIONS };
+export const ALL_SECTIONS = { ...CHAR_SECTIONS, ...IP_SECTIONS, bgm: 'BGM' };
+
+/* ---- BGM：独立于作品和角色，assets.section = 'bgm'，bgm_id 指向 BGM 分类（空 = 未分类） ---- */
+db.exec(`CREATE TABLE IF NOT EXISTS bgm_cats (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+)`);
+addColumn('assets', 'bgm_id', 'INTEGER REFERENCES bgm_cats(id) ON DELETE SET NULL');
 
 export const now = () => Date.now();
 

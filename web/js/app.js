@@ -3,14 +3,14 @@ import {
   fmtSize, fmtDur, fmtDate, timeAgo, thumbUrl, fileUrl, KIND_ICON, KIND_NAME, CHAR_SECTIONS, IP_SECTIONS, SECTION_NAME,
   coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta, voiceInfo,
 } from './lib.js';
-import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers, bulkImport, dropNotes, isUploading } from './dialogs.js';
+import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers, bulkImport, dropNotes, isUploading, uploadBgm, importBgmFolders } from './dialogs.js';
 import { morph, updateList, transition, visible, reduced, spring, leave } from './motion.js';
 
 /* ================= 状态 ================= */
 export const S = {
   me: null,
   cfg: {},
-  lib: { ips: [], characters: [], skins: [], categories: [], tags: [], stats: {} },
+  lib: { ips: [], characters: [], skins: [], bgmCats: [], categories: [], tags: [], stats: {} },
   collapsed: new Set(JSON.parse(localStorage.getItem('cv-collapsed') || '[]')),
   baidu: { enabled: false, bound: false },
   view: JSON.parse(sessionStorage.getItem('cv-view') || '{"type":"all"}'),
@@ -71,6 +71,7 @@ const PAGE = 120;
 
 export const charById = (id) => S.lib.characters.find((c) => c.id === id);
 export const catById = (id) => S.lib.categories.find((c) => c.id === id);
+export const bgmById = (id) => S.lib.bgmCats.find((c) => c.id === id);
 export const ipById = (id) => S.lib.ips.find((c) => c.id === id);
 const itemById = (id) => S.items.find((a) => a.id === id);
 /** 当前是否在“文件夹”视图（角色 / 精灵 / 作品），这些视图一次性加载全部素材 */
@@ -89,6 +90,7 @@ export function viewPreset(section) {
     const who = c.name + (sk !== 'base' ? ` · ${skinName(sk)}` : '');
     return { characterIds: [c.id], ipId: null, skinId: sk === 'base' ? null : sk, section: c.kind !== 'character' ? undefined : section || 'auto', label: who + (section ? ` · ${SECTION_NAME[section]}` : '') };
   }
+  if (S.view.type === 'bgm') return { characterIds: [], section: 'bgm', bgmId: bgmById(S.view.id)?.id || null, label: `BGM${bgmById(S.view.id) ? ' · ' + bgmById(S.view.id).name : ''}` };
   if (S.view.type === 'ip') return { characterIds: [], ipId: S.view.id, section: section || 'other', label: (ipById(S.view.id)?.name || '') + ` · ${SECTION_NAME[section || 'other']}` };
   return null;
 }
@@ -201,7 +203,8 @@ export async function loadLibrary() {
   if (
     (S.view.type === 'character' && !charById(S.view.id)) ||
     (S.view.type === 'category' && !catById(S.view.id)) ||
-    (S.view.type === 'ip' && !ipById(S.view.id))
+    (S.view.type === 'ip' && !ipById(S.view.id)) ||
+    (S.view.type === 'bgm' && Number(S.view.id) && !bgmById(S.view.id))
   ) setView({ type: 'all' });
   renderSide();
   renderHero();
@@ -222,6 +225,7 @@ function viewQuery() {
   if (v.type === 'trash') q.trash = 1;
   if (v.type === 'character') q.character = v.id;
   if (v.type === 'ip') q.ip = v.id;
+  if (v.type === 'bgm') (q.bgm = v.id || 'any'), (q.kind = '');
   if (v.type === 'category') q.category = v.id;
   if (v.type === 'tag') q.tag = v.id;
   if (v.type === 'storage') q.storage = v.id;
@@ -268,6 +272,7 @@ export async function loadItems({ append = false, keepSel = false, swap } = {}) 
 
 function renderAll(opt) {
   $('#content').classList.remove('pending');
+  $('#content').dataset.page = S.view.type;
   renderHero();
   renderGrid(opt);
   renderTop();
@@ -431,6 +436,12 @@ function renderSide() {
         ${navItem({ type: 'trash', label: '回收站', ico: 'trash', count: st.trash ?? 0, drop: 'trash' })}
       </div>
       <div class="side-sec">
+        <div class="side-sec-h"><span>BGM</span><button class="icon-btn" data-act="new-bgm" title="新建 BGM 分类">${icon('plus', 'sm')}</button></div>
+        ${navItem({ type: 'bgm', label: '全部 BGM', ico: 'music', count: st.bgm ?? 0, drop: 'bgm:none' })}
+        ${S.lib.bgmCats.map((c) => navItem({ type: 'bgm', id: c.id, label: c.name, ico: 'folder', count: c.count, drop: `bgm:${c.id}`, more: `bgm:${c.id}` })).join('')}
+        ${S.lib.bgmCats.length && st.bgmNone ? navItem({ type: 'bgm', id: 'none', label: '未分类', ico: 'inbox', count: st.bgmNone, drop: 'bgm:none' }) : ''}
+      </div>
+      <div class="side-sec">
         <div class="side-sec-h"><span>作品 IP · ${S.lib.ips.length}</span><button class="icon-btn" data-act="new-menu" title="新建">${icon('plus', 'sm')}</button></div>
         ${S.lib.ips.map((ip) => ipTree(ip)).join('')}
         ${S.lib.ips.length ? '' : `<button class="nav-item" data-act="new-ip">${icon('plus')}<span class="label muted">创建第一个作品 IP</span></button>`}
@@ -477,6 +488,7 @@ function viewTitle() {
   if (map[v.type]) return map[v.type];
   if (v.type === 'character') return charById(v.id)?.name || '角色';
   if (v.type === 'ip') return ipById(v.id)?.name || '作品';
+  if (v.type === 'bgm') return bgmById(v.id)?.name || (v.id === 'none' ? '未分类 BGM' : 'BGM');
   if (v.type === 'category') return catById(v.id)?.name || '分类';
   if (v.type === 'tag') return '#' + v.id;
   if (v.type === 'storage') return v.id === 'baidu' ? '百度网盘' : '服务器';
@@ -607,6 +619,35 @@ function cardHtml(a) {
       <div class="sub"><span>${a.kind === 'image' && a.width ? `${a.width}×${a.height}` : KIND_NAME[a.kind]}</span><span>·</span><span>${fmtSize(a.size)}</span>
       <span class="dots">${(curChar() ? [] : chars).slice(0, 4).map((c) => `<i style="background:${c.color}" title="${esc(c.name)}"></i>`).join('')}</span></div></div>
   </div>`;
+}
+
+/* ---- BGM：歌单式列表 ---- */
+const BGM_IDEAS = ['日常', '战斗', '温情', '悲伤', '紧张', '欢快', '片头片尾'];
+function bgmHtml() {
+  const cats = S.lib.bgmCats;
+  const st = S.lib.stats;
+  const cur = S.view.id || '';
+  const tab = (id, name, n) => `<button class="bgm-tab ${String(cur) === String(id) ? 'on' : ''}" data-view="bgm" data-id="${id}" data-drop="bgm:${id || 'none'}">${esc(name)}<span>${n}</span></button>`;
+  const tabs = `<div class="bgm-tabs">${tab('', '全部', st.bgm)}${cats.map((c) => tab(c.id, c.name, c.count)).join('')}${cats.length && st.bgmNone ? tab('none', '未分类', st.bgmNone) : ''}
+    <button class="bgm-tab add" data-act="new-bgm">${icon('plus', 'sm')}新建分类</button></div>`;
+  const left = BGM_IDEAS.filter((n) => !cats.some((c) => c.name === n));
+  const ideas = cur || st.bgm || !left.length ? '' : `<div class="bgm-ideas"><span class="muted">常用分类，点一下就建好：</span>${left.map((n) => `<button class="chip pick" data-act="bgm-idea" data-name="${n}">${icon('plus', 'sm')}${n}</button>`).join('')}</div>`;
+  if (S.q && !S.items.length) return tabs + emptyHtml();
+  if (!S.items.length)
+    return `${tabs}${ideas}<div class="sec-empty" data-act="upload">${icon('music')}<span>把 BGM 拖进来，或点击上传。拖入整个文件夹会按子文件夹自动分类</span></div>`;
+  const rows = S.items.map((a) => {
+    const on = S.playingId === a.id && S.audio && !S.audio.paused;
+    const cat = bgmById(a.bgmId);
+    const title = a.ext && a.name.toLowerCase().endsWith('.' + a.ext) ? a.name.slice(0, -a.ext.length - 1) : a.name;
+    return `<div class="card brow ${on ? 'playing' : ''} ${S.sel.has(a.id) ? 'sel' : ''}" data-id="${a.id}" data-audio="${a.id}" draggable="true" title="${esc(a.name)}">
+      <button class="play-btn" data-play="${a.id}">${icon(on ? 'pause' : 'play')}</button>
+      <span class="bt">${esc(title)}</span>
+      <span class="bc">${cur ? '' : esc(cat?.name || '未分类')}</span>
+      <span class="bg">${a.tags.slice(0, 3).map((t) => '#' + esc(t)).join(' ')}</span>
+      <button class="fav ${a.favorite ? 'on' : ''}" data-fav="${a.id}" title="收藏">${icon('heart', 'sm')}</button>
+      <span class="bx">${esc((a.ext || '').toUpperCase())}</span><span class="bs">${fmtSize(a.size)}</span><span class="bd">${fmtDur(a.duration) || '--'}</span></div>`;
+  }).join('');
+  return `${tabs}${ideas}<div class="blist">${rows}</div>`;
 }
 
 function emptyHtml() {
@@ -750,6 +791,7 @@ function gridHtml(width) {
       ${IP_SECTIONS.map(([k, n, ic]) => sectionHtml(k, n, ic, by(k), width)).join('')}`;
   }
 
+  if (S.view.type === 'bgm') return bgmHtml();
   return S.items.length ? masonryHtml(S.items, width) : emptyHtml();
 }
 
@@ -792,7 +834,10 @@ function openAsset(a) {
 }
 
 export function togglePlay(id) {
-  const a = itemById(id);
+  const a = itemById(id) || S.playlist?.find((x) => x.id === id);
+  if (!a) return;
+  if (S.view.type === 'bgm' && itemById(id)) S.playlist = S.items; // 切到别的页面后仍按这个列表接着放
+  else if (a.section !== 'bgm') S.playlist = null;
   if (S.playingId === id && S.audio) {
     S.audio.paused ? S.audio.play() : S.audio.pause();
   } else {
@@ -801,11 +846,20 @@ export function togglePlay(id) {
     S.playingId = id;
     S.audio._asset = a;
     S.audio.ontimeupdate = updatePlayerTime;
-    S.audio.onplay = S.audio.onpause = S.audio.onended = syncPlayState;
+    S.audio.onplay = S.audio.onpause = syncPlayState;
+    S.audio.onended = () => (syncPlayState(), playStep(1));
     S.audio.onerror = () => toast('音频加载失败', 'err');
     S.audio.play().catch(() => {});
   }
   renderPlayer();
+}
+
+/** 在当前播放列表里前后切换，到头就停 */
+function playStep(d) {
+  const list = S.playlist;
+  const i = list ? list.findIndex((x) => x.id === S.playingId) : -1;
+  const next = i >= 0 ? list[i + d] : null;
+  if (next) togglePlay(next.id);
 }
 
 function syncPlayState() {
@@ -832,11 +886,15 @@ function renderPlayer() {
   if ($('.player:not(.leaving)', el)?.dataset.id === String(a.id)) return syncPlayState();
   const still = !!$('.player:not(.leaving)', el);
   el.innerHTML = `<div class="player ${still ? 'still' : ''}" data-id="${a.id}">
+    ${S.playlist ? `<button class="icon-btn" data-prev title="上一首">${icon('prev')}</button>` : ''}
     <button class="play-btn" data-pp>${icon(S.audio.paused ? 'play' : 'pause')}</button>
+    ${S.playlist ? `<button class="icon-btn" data-next title="下一首">${icon('next')}</button>` : ''}
     <div class="pmid"><div class="pname">${esc(a.name)}</div><input type="range" min="0" max="1000" value="0" data-seek></div>
     <span class="ptime" data-ptime>0:00</span>
     <button class="icon-btn" data-pclose>${icon('x')}</button></div>`;
   $('[data-pp]', el).onclick = () => togglePlay(a.id);
+  $('[data-prev]', el)?.addEventListener('click', () => playStep(-1));
+  $('[data-next]', el)?.addEventListener('click', () => playStep(1));
   $('[data-seek]', el).oninput = (e) => S.audio.duration && (S.audio.currentTime = (e.target.value / 1000) * S.audio.duration);
   $('[data-pclose]', el).onclick = () => {
     S.audio.pause();
@@ -909,6 +967,53 @@ function charMenu(anchor, a, onPick) {
   items.push({ label: '新建角色…', icon: 'plus', onClick: () => characterModal() });
   showMenu(anchor, items);
 }
+function bgmMenu(anchor, current, onPick) {
+  showMenu(anchor, [
+    { label: '未分类', icon: 'inbox', checked: current === null, onClick: () => onPick(null) },
+    ...S.lib.bgmCats.map((c) => ({ label: c.name, icon: 'folder', checked: current === c.id, onClick: () => onPick(c.id) })),
+    '-',
+    { label: '新建分类…', icon: 'plus', onClick: async () => { const id = await newBgmCat(); if (id) onPick(id); } },
+  ]);
+}
+/** 新建 BGM 分类，返回 id；取消返回 null */
+async function newBgmCat(name) {
+  name ||= await promptDialog('新建 BGM 分类', '', '例如：战斗、日常、片头');
+  if (!name) return null;
+  try {
+    const { id } = await api('/bgm-cats', { method: 'POST', body: { name } });
+    await loadLibrary();
+    renderGrid();
+    return id;
+  } catch (e) {
+    toast(e.message, 'err');
+    return null;
+  }
+}
+function bgmItemMenu(anchor, id) {
+  const c = bgmById(id);
+  showMenu(anchor, [
+    {
+      label: '重命名', icon: 'edit',
+      onClick: async () => {
+        const name = await promptDialog('重命名 BGM 分类', c.name);
+        if (!name) return;
+        await api(`/bgm-cats/${id}`, { method: 'PATCH', body: { name } }).catch((e) => toast(e.message, 'err'));
+        refresh();
+      },
+    },
+    '-',
+    {
+      label: '删除分类', icon: 'trash', danger: true,
+      onClick: async () => {
+        if (!(await confirmDialog('删除分类', `删除「${c.name}」？里面的 ${c.count} 首 BGM 会变为未分类，不会被删除。`, { ok: '删除', danger: true }))) return;
+        await api(`/bgm-cats/${id}`, { method: 'DELETE' });
+        toast('分类已删除');
+        refresh();
+      },
+    },
+  ]);
+}
+
 function catMenu(anchor, current, onPick) {
   showMenu(anchor, [
     { label: '不分类', icon: 'inbox', checked: current == null, onClick: () => onPick(null) },
@@ -972,6 +1077,8 @@ export function renderInspector() {
       <div class="insp-row"><span class="stars">${[1, 2, 3, 4, 5].map((n) => `<button class="${n <= a.rating ? 'on' : ''}" data-star="${n}">${icon('star')}</button>`).join('')}</span>
         <span class="muted" style="font-size:12px;margin-left:auto">${timeAgo(a.createdAt)}添加</span></div>
 
+      ${a.section === 'bgm' ? `<div class="insp-sec"><h4>BGM 分类</h4>
+        <button class="btn block" style="justify-content:flex-start" data-i="bgm">${icon(bgmById(a.bgmId) ? 'folder' : 'inbox')}${esc(bgmById(a.bgmId)?.name || '未分类')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>` : `
       <div class="insp-sec"><h4>角色</h4><div class="chips">
         ${chars.map((c) => `<span class="chip">${avatarHtml(c, 16)}${esc(c.name)}<button class="x" data-rmchar="${c.id}">${icon('x', 'sm')}</button></span>`).join('')}
         <button class="chip add" data-i="addchar">${icon('plus', 'sm')}关联角色</button></div></div>
@@ -983,7 +1090,7 @@ export function renderInspector() {
         <button class="btn block" style="justify-content:flex-start" data-i="skin">${icon('sparkle')}${esc(skinName(a.skinId || 'base'))}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>` : ''}
 
       <div class="insp-sec"><h4>分类</h4>
-        <button class="btn block" style="justify-content:flex-start" data-i="cat">${icon(cat?.icon || 'inbox')}${esc(cat?.name || '未分类')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>
+        <button class="btn block" style="justify-content:flex-start" data-i="cat">${icon(cat?.icon || 'inbox')}${esc(cat?.name || '未分类')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>`}
 
       <div class="insp-sec"><h4>标签</h4>
         <div class="tag-input" data-i="tagbox">${a.tags.map((t) => `<span class="chip">#${esc(t)}<button class="x" data-rmtag="${esc(t)}">${icon('x', 'sm')}</button></span>`).join('')}
@@ -1052,6 +1159,7 @@ function bindInspector(el, a) {
       renderInspector();
     }),
   );
+  on('[data-i=bgm]', 'click', (e) => bgmMenu(e.currentTarget, a.bgmId, (id) => batch('bgm', id, [a.id])));
   on('[data-i=skin]', 'click', (e) =>
     showMenu(e.currentTarget, skinOpts(a).map(([id, n]) => ({
       label: n, icon: id === 'base' ? 'user' : 'sparkle', checked: (a.skinId || 'base') === id,
@@ -1235,8 +1343,8 @@ function renderBatch() {
     ${trash
       ? `<button class="btn ghost sm" data-b="restore">${icon('restore', 'sm')}恢复</button><button class="btn ghost sm danger" data-b="delete">${icon('trash', 'sm')}永久删除</button>`
       : `<button class="btn ghost sm" data-b="fav">${icon('heart', 'sm')}收藏</button>
-         <button class="btn ghost sm" data-b="char">${icon('users', 'sm')}角色</button>
-         <button class="btn ghost sm" data-b="cat">${icon('folder', 'sm')}分类</button>
+         ${S.view.type === 'bgm' ? `<button class="btn ghost sm" data-b="bgm">${icon('folder', 'sm')}分类</button>` : `<button class="btn ghost sm" data-b="char">${icon('users', 'sm')}角色</button>
+         <button class="btn ghost sm" data-b="cat">${icon('folder', 'sm')}分类</button>`}
          <button class="btn ghost sm" data-b="tag">${icon('tag', 'sm')}标签</button>
          <button class="btn ghost sm" data-b="move">${icon('swap', 'sm')}转存</button>
          <button class="btn ghost sm danger" data-b="delete">${icon('trash', 'sm')}删除</button>`}
@@ -1244,6 +1352,7 @@ function renderBatch() {
   const ids = () => [...S.sel];
   const b = (k, fn) => $(`[data-b=${k}]`, el)?.addEventListener('click', fn);
   b('clear', clearSel);
+  b('bgm', (e) => bgmMenu(e.currentTarget, undefined, (id) => batch('bgm', id).then(() => toast(`已移到「${bgmById(id)?.name || '未分类'}」`))));
   b('restore', () => batch('restore').then(() => toast('已恢复')));
   b('delete', () => trashSelected());
   b('fav', () => {
@@ -1307,7 +1416,7 @@ function bindGlobal() {
     if (more) {
       e.stopPropagation();
       const [kind, id] = more.dataset.more.split(':');
-      return kind === 'char' ? charItemMenu(more, Number(id)) : kind === 'ip' ? ipItemMenu(more, Number(id)) : kind === 'skin' ? skinItemMenu(more, Number(id)) : catItemMenu(more, Number(id));
+      return kind === 'char' ? charItemMenu(more, Number(id)) : kind === 'ip' ? ipItemMenu(more, Number(id)) : kind === 'skin' ? skinItemMenu(more, Number(id)) : kind === 'bgm' ? bgmItemMenu(more, Number(id)) : catItemMenu(more, Number(id));
     }
     const upsec = t.closest('[data-upsec]');
     if (upsec) return pickFiles((files) => quickUpload(files, viewPreset(upsec.dataset.upsec || undefined)));
@@ -1427,6 +1536,12 @@ function bindGlobal() {
       return toast(`已放入「${p.label}」`);
     }
     const [kind, id, sk] = tgt.dataset.drop.split(':');
+    if (kind === 'bgm') {
+      const n = ids.filter((x) => itemById(x)?.kind === 'audio').length;
+      if (!n) return toast('BGM 里只能放音频', 'err');
+      await batch('bgm', Number(id) || null, ids);
+      return toast(`已把 ${n} 首放进「${bgmById(Number(id))?.name || 'BGM · 未分类'}」`);
+    }
     if (kind === 'skin') {
       await batch('place', { characterId: Number(id), skinId: sk === 'base' ? null : Number(sk) }, ids);
       return toast(`已移动 ${ids.length} 项到「${charById(Number(id))?.name} · ${skinName(sk === 'base' ? 'base' : Number(sk))}」`);
@@ -1477,6 +1592,7 @@ function bindGlobal() {
     if (entries.some((x) => x.isDirectory)) {
       readEntries(entries).then((list) => {
         if (!list.length) return toast('文件夹是空的', 'err');
+        if (S.view.type === 'bgm') return importBgmFolders(list, entries.map((x) => x.name), viewPreset());
         if (curChar()) return quickUpload(dropNotes(list.map((x) => x.file)), viewPreset(sec?.dataset.sec || undefined));
         bulkImport(list, S.view.type === 'ip' ? S.view.id : null);
       }).catch((err) => toast('读取文件夹失败：' + err.message, 'err'));
@@ -1484,6 +1600,7 @@ function bindGlobal() {
     }
     const files = dropNotes([...e.dataTransfer.files]);
     if (!files.length) return;
+    if (S.view.type === 'bgm') return uploadBgm(files, viewPreset());
     // 图片直接拖到角色 / 作品的大封面上：裁剪后设为封面
     if (e.target.closest?.('.hero-cover') && files[0].type.startsWith('image/')) {
       const c = curChar();
@@ -1498,6 +1615,7 @@ function bindGlobal() {
   window.addEventListener('paste', (e) => {
     if (e.target.matches?.('input, textarea')) return;
     const files = [...(e.clipboardData?.files || [])];
+    if (files.length && S.view.type === 'bgm') return uploadBgm(files, viewPreset());
     if (files.length) openUpload(files.map((f, i) => (f.name === 'image.png' ? new File([f], `粘贴图片_${Date.now()}_${i}.png`, { type: f.type }) : f)), viewPreset());
   });
 
@@ -1677,7 +1795,12 @@ function pickFiles(cb, folder) {
 }
 
 const actions = {
-  upload: () => pickFiles((files) => openUpload(files, viewPreset())),
+  upload: () => pickFiles((files) => (S.view.type === 'bgm' ? uploadBgm(files, viewPreset()) : openUpload(files, viewPreset()))),
+  'new-bgm': async () => {
+    const id = await newBgmCat();
+    if (id) setView({ type: 'bgm', id });
+  },
+  'bgm-idea': (btn) => newBgmCat(btn.dataset.name),
   'new-char': () => characterModal(),
   'new-ip': () => ipModal(),
   'new-menu': (btn) =>

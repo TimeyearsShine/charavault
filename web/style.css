@@ -797,3 +797,42 @@ html.vt-theme::view-transition-old(root) { display: block; animation: fadeOut .2
 .modal { background: var(--elev); }
 .overlay { backdrop-filter: none; }
 @media (max-width: 820px) { .topbar .spacer { display: none; } }
+
+/* ---- BGM 歌单 ---- */
+.content[data-page="bgm"] [data-kinds], .content[data-page="bgm"] .size-range { display: none; }
+.content[data-page="bgm"] .toolbar2 { height: 0; padding: 0 20px; position: relative; z-index: 2; }
+.content[data-page="bgm"] .toolbar2 .btn { transform: translateY(17px); }
+.bgm-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; padding-right: 130px; }
+.bgm-tab { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13px; color: var(--text-2); background: var(--bg-2); transition: background .15s, color .15s; }
+.bgm-tab span { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.bgm-tab:hover { background: var(--elev-2); color: var(--text); }
+.bgm-tab.on { background: var(--tint); color: var(--text); font-weight: 500; }
+.bgm-tab.add { background: none; color: var(--muted); padding: 0 10px; }
+.bgm-tab.add:hover { background: var(--hover); color: var(--text); }
+.bgm-tab.drop-target { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.bgm-ideas { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 16px; font-size: 13px; }
+.card.brow { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto auto 28px 44px 68px 48px; align-items: center; gap: 12px; height: 48px; padding: 0 12px 0 8px; border-radius: 8px; font-size: 13.5px; }
+.card.brow + .brow::before { content: ""; position: absolute; left: 52px; right: 12px; top: 0; height: 1px; background: var(--border); }
+.card.brow:hover { background: var(--hover); }
+.card.brow.sel { background: var(--tint); }
+.card.brow .play-btn { width: 30px; height: 30px; box-shadow: none; background: none; color: var(--text-2); }
+.card.brow:hover .play-btn { background: var(--elev); box-shadow: 0 0 0 1px var(--border-2); }
+.card.brow.playing .play-btn { background: var(--accent-solid); color: #fff; box-shadow: none; }
+.card.brow .play-btn svg { width: 13px; height: 13px; }
+.brow .bt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brow.playing .bt { color: var(--accent); font-weight: 500; }
+.brow .bc { font-size: 12px; color: var(--text-2); padding: 2px 8px; border-radius: 6px; background: var(--bg-2); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brow .bc:empty { display: block; padding: 0; }
+.brow .bg { font-size: 12px; color: var(--muted); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brow .bx, .brow .bs, .brow .bd { font-size: 12px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.card.brow .fav { position: static; background: none; color: var(--muted); backdrop-filter: none; }
+.card.brow .fav.on { color: #e5488a; }
+@media (max-width: 820px) {
+  .card.brow { grid-template-columns: 32px minmax(0, 1fr) 28px 44px; gap: 8px; }
+  .brow .bc, .brow .bg, .brow .bx, .brow .bs { display: none; }
+  .bgm-tabs { padding-right: 0; padding-top: 34px; }
+  .content[data-page="bgm"] .toolbar2 .btn { transform: translateY(14px); }
+}
+a.btn { color: inherit; text-decoration: none; }
+.insp-body .preview.audio { display: block; min-height: 0; }
+.insp-body .preview.audio .audio-tile { aspect-ratio: auto; }

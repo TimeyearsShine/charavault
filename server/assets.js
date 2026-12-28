@@ -33,7 +33,11 @@ export const newLocalRel = (userId, ext) =>
  * 网盘目录按 作品IP / 角色 / 分区 组织，例如：
  * /apps/应用名/用户名/鸣潮/爱弥斯/原皮/表情差分/12_开心.png
  */
-export function newRemotePath(user, id, name, { characterId, ipId, section, skinId } = {}) {
+export function newRemotePath(user, id, name, { characterId, ipId, section, skinId, bgmId } = {}) {
+  if (section === 'bgm') {
+    const cat = bgmId ? db.prepare('SELECT name FROM bgm_cats WHERE id = ?').get(bgmId) : null;
+    return [baidu.remoteRoot(), safeName(user.username), 'BGM', safeName(cat?.name || '未分类'), `${id}_${safeName(name)}`].join('/');
+  }
   const ch = characterId ? db.prepare('SELECT name, ip_id, kind FROM characters WHERE id = ?').get(characterId) : null;
   const ipRow = db.prepare('SELECT name FROM ips WHERE id = ?').get(ch?.ip_id || ipId || 0);
   const parts = [baidu.remoteRoot(), safeName(user.username), safeName(ipRow?.name || '未归属')];
@@ -66,7 +70,7 @@ export function serialize(r) {
     width: r.width, height: r.height, duration: r.duration, color: r.color,
     storage: r.storage, hasThumb: !!r.has_thumb, categoryId: r.category_id,
     note: r.note, rating: r.rating, favorite: !!r.favorite, status: r.status,
-    section: r.section || null, ipId: r.ip_id || null, originalName: r.original_name || null, skinId: r.skin_id || null,
+    section: r.section || null, ipId: r.ip_id || null, originalName: r.original_name || null, skinId: r.skin_id || null, bgmId: r.bgm_id || null,
     createdAt: r.created_at, updatedAt: r.updated_at, deletedAt: r.deleted_at,
     characterIds: r.char_ids ? String(r.char_ids).split(',').map(Number) : [],
     tags: r.tag_names ? String(r.tag_names).split('\u001f') : [],
@@ -91,6 +95,11 @@ export function listAssets(userId, q) {
   if (q.kind && q.kind !== 'all') add('a.kind = ?', q.kind);
   if (q.storage) add('a.storage = ?', q.storage);
   if (q.favorite) add('a.favorite = 1');
+  if (q.bgm) add("a.section = 'bgm'");
+  if (q.bgm === 'none') add('a.bgm_id IS NULL');
+  else if (Number(q.bgm)) add('a.bgm_id = ?', Number(q.bgm));
+  // BGM 有自己的分类，不算「未分类」「未关联角色」
+  if (q.category === 'none' || q.character === 'none') add("a.section IS NOT 'bgm'");
   if (q.category === 'none') add('a.category_id IS NULL');
   else if (q.category) add('a.category_id = ?', Number(q.category));
   if (q.character === 'none') add('NOT EXISTS (SELECT 1 FROM asset_characters ac WHERE ac.asset_id = a.id)');
