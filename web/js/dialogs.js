@@ -1,6 +1,6 @@
 import {
   icon, $, $$, esc, h, api, toast, modal, confirmDialog, fmtSize, uploadXHR, analyzeFile, fileUrl, thumbUrl, CATEGORY_ICONS, SWATCHES, CHAR_SECTIONS, IP_SECTIONS,
-  coverUrl, removeCover, pickImageFile, KIND_META,
+  coverUrl, removeCover, pickImageFile, KIND_META, onEnter,
 } from './lib.js';
 import { leave, reduced, spring } from './motion.js';
 import { S, charById, ipById, skinById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView, setCoverFrom } from './app.js';
@@ -588,7 +588,7 @@ export function categoryModal(c) {
     }
   };
   $('[data-ok]', m.el).onclick = ok;
-  $('[data-n]', body).onkeydown = (e) => e.key === 'Enter' && ok();
+  onEnter($('[data-n]', body), ok);
 }
 
 /* ================= 设置 ================= */

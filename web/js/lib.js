@@ -289,6 +289,13 @@ export function confirmDialog(title, text, { ok = '确定', danger } = {}) {
   });
 }
 
+/** 按回车执行 fn。用 on 属性时回调不能返回 false，否则浏览器会取消按键；输入法选词的回车不算 */
+export function onEnter(inp, fn) {
+  inp.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.isComposing) fn();
+  };
+}
+
 export function promptDialog(title, value = '', placeholder = '') {
   return new Promise((resolve) => {
     let done = false;
@@ -304,7 +311,7 @@ export function promptDialog(title, value = '', placeholder = '') {
       m.close();
       resolve(inp.value.trim());
     };
-    inp.onkeydown = (e) => e.key === 'Enter' && ok();
+    onEnter(inp, ok);
     $('[data-no]', m.el).onclick = () => m.close();
     $('[data-yes]', m.el).onclick = ok;
   });

@@ -1,7 +1,7 @@
 import {
   icon, $, $$, esc, h, api, toast, showMenu, closeMenu, confirmDialog, promptDialog, debounce, seeded,
   fmtSize, fmtDur, fmtDate, timeAgo, thumbUrl, fileUrl, KIND_ICON, KIND_NAME, CHAR_SECTIONS, IP_SECTIONS, SECTION_NAME,
-  coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta, voiceInfo,
+  coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta, voiceInfo, onEnter,
 } from './lib.js';
 import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers, bulkImport, dropNotes, isUploading, uploadBgm, importBgmFolders } from './dialogs.js';
 import { morph, updateList, transition, visible, reduced, spring, leave } from './motion.js';
@@ -1137,7 +1137,7 @@ function bindInspector(el, a) {
   on('[data-i=fav]', 'click', async () => (await patchAsset(a.id, { favorite: !a.favorite })) && (loadLibrary(), renderInspector()));
   on('[data-open]', 'click', () => openAsset(a));
   on('[data-f=name]', 'change', (e) => e.target.value.trim() && patchAsset(a.id, { name: e.target.value.trim() }));
-  on('[data-f=name]', 'keydown', (e) => e.key === 'Enter' && e.target.blur());
+  on('[data-f=name]', 'keydown', (e) => e.key === 'Enter' && !e.isComposing && e.target.blur());
   on('[data-f=note]', 'change', (e) => patchAsset(a.id, { note: e.target.value }));
   for (const b of $$('[data-star]', el))
     b.onclick = async () => {
@@ -1189,7 +1189,7 @@ function bindInspector(el, a) {
   const tagInp = $('[data-f=tag]', el);
   on('[data-i=tagbox]', 'click', () => tagInp.focus());
   tagInp?.addEventListener('keydown', async (e) => {
-    if ((e.key === 'Enter' || e.key === ',' || e.key === '，') && tagInp.value.trim()) {
+    if (!e.isComposing && (e.key === 'Enter' || e.key === ',' || e.key === '，') && tagInp.value.trim()) {
       e.preventDefault();
       const names = tagInp.value.split(/[,，\s]+/).map((s) => s.replace(/^#/, '').trim()).filter(Boolean);
       tagInp.value = '';
@@ -1310,7 +1310,7 @@ function renderFolderInfo(el) {
     }
   };
   $('[data-fi=name]', el).onchange = (e) => e.target.value.trim() && save({ name: e.target.value.trim() });
-  $('[data-fi=name]', el).onkeydown = (e) => e.key === 'Enter' && e.target.blur();
+  onEnter($('[data-fi=name]', el), () => document.activeElement.blur());
   $('[data-fi=desc]', el).onchange = (e) => save({ description: e.target.value });
   $$('[data-fi=edit]', el).forEach((b) => (b.onclick = () => (isIp ? ipModal(f) : characterModal(f))));
   $$('[data-jump]', el).forEach((b) => (b.onclick = () => $(`.folder-sec[data-sec="${b.dataset.jump}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })));
