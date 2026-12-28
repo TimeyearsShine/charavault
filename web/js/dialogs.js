@@ -101,7 +101,7 @@ export function bulkImport(list, ipId) {
     <div class="bulk-h"><span data-sum></span><button class="btn ghost sm" data-allnew>没对上的全部新建</button></div>
     <div class="bulk-list">${rows.map((r, i) => `<div class="bulk-row"><div class="bn"><b>${esc(r.name)}</b><small>${esc(r.dir)} · ${r.files.length} 个文件</small></div>
       <select class="select" data-r="${i}"><option value="skip">跳过</option><option value="new">新建角色「${esc(r.name)}」</option>${pool.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>`).join('')}</div>
-    <p class="muted" style="font-size:12.5px;margin:10px 0 0">语音会放进各角色「原皮」的语音分区。同名同大小、已经传过的文件会自动跳过，可以放心重复导入。</p></div>`);
+    <p class="muted" style="font-size: var(--t-sm);margin:10px 0 0">语音会放进各角色「原皮」的语音分区。同名同大小、已经传过的文件会自动跳过，可以放心重复导入。</p></div>`);
   const m = modal({ title: '批量导入到角色', wide: true, body, footer: `<button class="btn" data-x>取消</button><button class="btn primary" data-go>${icon('upload')}开始上传</button>` });
   const sync = () => {
     rows.forEach((r, i) => {
@@ -179,7 +179,7 @@ export function openUpload(files, preset) {
       ${secList.map(([k, n, ic]) => `<button class="chip pick" data-s="${k}">${icon(ic, 'sm')}${n}</button>`).join('')}</div></div>` : ''}
     ${preset ? `<label class="check-row"><input type="checkbox" data-an ${autoNameOn() ? 'checked' : ''}><span>自动命名为 <code data-np></code>、<code>…02</code> 依次编号<small class="muted">（原文件名会保留在详情里）</small></span></label>` : ''}
     <div class="field"><label>关联角色</label><div class="chips" data-chars>
-      ${S.lib.characters.map((c) => `<button class="chip pick" data-c="${c.id}"><span class="dot" style="background:${c.color}"></span>${esc(c.name)}</button>`).join('') || '<span class="muted" style="font-size:13px">还没有角色，可稍后在详情中关联</span>'}
+      ${S.lib.characters.map((c) => `<button class="chip pick" data-c="${c.id}"><span class="dot" style="background:${c.color}"></span>${esc(c.name)}</button>`).join('') || '<span class="muted" style="font-size: var(--t-sm)">还没有角色，可稍后在详情中关联</span>'}
     </div></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
       <div class="field"><label>分类</label><select class="select" data-cat>
@@ -436,7 +436,7 @@ export function characterModal(c, opts = {}) {
     <div class="field"><label>类型</label><div class="seg" data-kind-seg>
       <button data-k="character">${icon('user', 'sm')}角色</button>
       <button data-k="sprite">${icon('paw', 'sm')}精灵</button>
-      <button data-k="scene">${icon('mountain', 'sm')}场景</button></div><small class="muted" data-kh style="font-size:12px"></small></div>
+      <button data-k="scene">${icon('mountain', 'sm')}场景</button></div><small class="muted" data-kh style="font-size: var(--t-xs)"></small></div>
     <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:12px">
       <div class="field"><label data-nl>名称</label><input class="input" data-n value="${esc(c?.name || '')}" maxlength="40"></div>
       <div class="field"><label>所属作品 IP</label><select class="select" data-ip><option value="">不归属任何作品</option>
@@ -526,7 +526,7 @@ export function ipModal(ip) {
     <div class="field"><label>作品名称</label><input class="input" data-n value="${esc(ip?.name || '')}" placeholder="例如：鸣潮、原创企划《xxx》" maxlength="40"></div>
     <div class="field"><label>代表色</label>${swatchHtml(color)}</div>
     <div class="field"><label>简介 / 世界观</label><textarea class="textarea" data-d rows="6" placeholder="世界观、阵营、时间线……">${esc(ip?.description || '')}</textarea></div>
-    ${edit ? coverRowHtml('ip', ip) : '<p class="muted" style="font-size:12.5px;margin:0">作品下可以创建角色（带四视图、表情差分、语音等分区）和精灵（直接放图），还可以放设定资料等公共素材。</p>'}
+    ${edit ? coverRowHtml('ip', ip) : '<p class="muted" style="font-size: var(--t-sm);margin:0">作品下可以创建角色（带四视图、表情差分、语音等分区）和精灵（直接放图），还可以放设定资料等公共素材。</p>'}
   </div>`);
   colorPicker(body, color, (v) => (color = v));
   const m = modal({
@@ -666,7 +666,7 @@ async function renderBaiduTab(el, m) {
     return renderBaiduAppForm(el, () => renderBaiduTab(el, m), true);
   }
   if (!b.bound) {
-    el.innerHTML = `<div class="baidu-card"><div class="ic">${icon('cloud', 'lg')}</div><div class="info"><b>连接你的百度网盘</b><div class="muted" style="font-size:12.5px">授权后可以把素材直接存进网盘，并从网盘导入已有文件</div></div>
+    el.innerHTML = `<div class="baidu-card"><div class="ic">${icon('cloud', 'lg')}</div><div class="info"><b>连接你的百度网盘</b><div class="muted" style="font-size: var(--t-sm)">授权后可以把素材直接存进网盘，并从网盘导入已有文件</div></div>
       <button class="btn primary" data-bind>${icon('link', 'sm')}授权绑定</button></div>
       <div class="notice" style="margin-top:14px">将跳转到百度官方授权页面，授权完成后自动返回。文件会保存在网盘的 <code>${esc(b.root || '/apps/应用名')}/</code> 目录下。<br>
       若授权失败，请确认开放平台中填写的回调地址为 <code>${esc(b.redirectUri || '')}</code></div>`;
@@ -680,7 +680,7 @@ async function renderBaiduTab(el, m) {
   const pct = b.total ? Math.min(100, (b.used / b.total) * 100) : 0;
   el.innerHTML = `<div class="baidu-card"><div class="ic" style="${b.avatar ? `background-image:url(${esc(b.avatar)})` : ''}">${b.avatar ? '' : icon('cloud', 'lg')}</div>
       <div class="info"><b>${esc(b.name || '已绑定')}</b>
-        <div class="muted" style="font-size:12.5px">${b.total ? `已用 ${fmtSize(b.used)} / ${fmtSize(b.total)}` : b.error || ''}</div>
+        <div class="muted" style="font-size: var(--t-sm)">${b.total ? `已用 ${fmtSize(b.used)} / ${fmtSize(b.total)}` : b.error || ''}</div>
         ${b.total ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div></div>
     <div class="setting-row"><div class="t"><b>从网盘导入</b><small>把网盘里已有的人设图、语音直接加入素材库（不重复占用空间）</small></div>
       <button class="btn sm" data-import>${icon('download', 'sm')}浏览网盘</button></div>
@@ -718,13 +718,13 @@ async function renderBaiduAppForm(el, onDone, first) {
   }
   el.innerHTML = `
     ${first ? `<div class="baidu-card" style="margin-bottom:16px"><div class="ic">${icon('cloud', 'lg')}</div><div class="info"><b>接入百度网盘</b>
-      <div class="muted" style="font-size:12.5px">填写百度网盘开放平台的应用信息，保存后即可授权绑定网盘</div></div></div>` : ''}
+      <div class="muted" style="font-size: var(--t-sm)">填写百度网盘开放平台的应用信息，保存后即可授权绑定网盘</div></div></div>` : ''}
     <div class="field"><label>授权回调地址（复制到开放平台应用的「授权回调页」）</label>
       <div style="display:flex;gap:8px"><input class="input" readonly value="${esc(c.redirectUri)}" data-cb><button class="btn" data-copy>${icon('link', 'sm')}复制</button></div></div>
     <div class="field"><label>AppKey</label><input class="input" data-ak value="${esc(c.appKey)}" placeholder="开放平台应用详情中的 AppKey" autocomplete="off" spellcheck="false"></div>
     <div class="field"><label>SecretKey</label><input class="input" data-sk type="password" placeholder="${c.secretKeySet ? `已保存（${esc(c.secretKeyHint)}），留空表示不修改` : '开放平台应用详情中的 SecretKey'}" autocomplete="new-password" spellcheck="false"></div>
     <div class="field"><label>应用名称</label><input class="input" data-an value="${esc(c.appName)}" placeholder="和开放平台里填写的应用名称一致">
-      <small class="muted" style="font-size:12px">上传的文件会保存在网盘的 <code>/apps/应用名称/</code> 目录下</small></div>
+      <small class="muted" style="font-size: var(--t-xs)">上传的文件会保存在网盘的 <code>/apps/应用名称/</code> 目录下</small></div>
     <div class="notice" style="margin-bottom:14px">获取方式：打开 <b>pan.baidu.com/union</b> → 控制台 → 创建应用（类型选「软件」）→ 在应用详情里查看 AppKey、SecretKey，并把上面的回调地址填到「授权回调页」。</div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       ${first ? '' : '<button class="btn" data-cancel>取消</button>'}
@@ -774,7 +774,7 @@ async function renderLocalTab(el, m) {
         : `本地已有 ${st.synced} 个`}</small>
         ${st.running ? `<div class="bar" style="margin-top:8px"><i style="width:${pct}%"></i></div>` : ''}</div>
         <button class="btn primary sm" data-now ${st.running ? 'disabled' : ''}>${icon(st.running ? 'loader' : 'download', st.running ? 'sm spin' : 'sm')}${st.running ? `${pct}%` : '立即下载'}</button></div>
-      <p class="muted" style="font-size:12px;margin:10px 0 0">已经下载过的文件不会重复下载；在网页里改了名字、分区或皮肤，本地文件会自动移动到新位置。删除素材时本地文件会保留。</p>`;
+      <p class="muted" style="font-size: var(--t-xs);margin:10px 0 0">已经下载过的文件不会重复下载；在网页里改了名字、分区或皮肤，本地文件会自动移动到新位置。删除素材时本地文件会保留。</p>`;
     $('[data-choose]', el).onclick = async () => draw(await D.syncChoose());
     $('[data-open]', el)?.addEventListener('click', () => D.syncOpen());
     $$('[data-auto]', el).forEach((b) => (b.onclick = async () => {
@@ -827,7 +827,7 @@ export function baiduImport(startDir = '/') {
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px">
       <div class="field"><label>关联角色</label><select class="select" data-ch><option value="">不关联</option>${S.lib.characters.map((c) => `<option value="${c.id}" ${S.view.type === 'character' && S.view.id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
       <div class="field"><label>分类</label><select class="select" data-ca><option value="">不分类</option>${S.lib.categories.map((c) => `<option value="${c.id}" ${S.view.type === 'category' && S.view.id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div></div></div>`);
-  const m = modal({ title: '从百度网盘导入', body, wide: true, footer: `<span class="muted left" data-cnt style="align-self:center;font-size:13px"></span><button class="btn" data-all>全选本页文件</button><button class="btn primary" data-go>导入</button>` });
+  const m = modal({ title: '从百度网盘导入', body, wide: true, footer: `<span class="muted left" data-cnt style="align-self:center;font-size: var(--t-sm)"></span><button class="btn" data-all>全选本页文件</button><button class="btn primary" data-go>导入</button>` });
   const cnt = () => ($('[data-cnt]', m.el).textContent = picked.size ? `已选 ${picked.size} 个文件` : '');
   const go = async (dir) => {
     $('.bd-list', body).innerHTML = `<div class="muted" style="padding:40px;text-align:center">${icon('loader', 'spin')} 正在读取…</div>`;

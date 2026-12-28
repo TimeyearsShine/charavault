@@ -11,6 +11,7 @@ function keyOf(n) {
   if (n.nodeType !== 1) return null;
   const d = n.dataset || {};
   if (n.classList.contains('card')) return 'card:' + d.id;
+  if (d.key) return 'key:' + d.key;
   if (n.id) return '#' + n.id;
   if (n.classList.contains('folder-sec') && d.sec !== undefined) return 'sec:' + d.sec;
   if (d.skinTab) return 'skin:' + d.skinTab;

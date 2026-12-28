@@ -11,7 +11,7 @@ export const S = {
   me: null,
   cfg: {},
   lib: { ips: [], characters: [], skins: [], bgmCats: [], categories: [], tags: [], stats: {} },
-  collapsed: new Set(JSON.parse(localStorage.getItem('cv-collapsed') || '[]')),
+  folds: JSON.parse(localStorage.getItem('cv-folds') || 'null') || Object.fromEntries(JSON.parse(localStorage.getItem('cv-collapsed') || '[]').map((id) => ['ip:' + id, true])),
   baidu: { enabled: false, bound: false },
   view: JSON.parse(sessionStorage.getItem('cv-view') || '{"type":"all"}'),
   q: '',
@@ -47,6 +47,7 @@ export function syncMiniHtml() {
   const st = S.sync;
   if (!DESK || !st) return '';
   if (!st.libraryDir) return `<div class="row"><span>${icon('download', 'sm')}本地素材库</span><a style="color:var(--accent);cursor:pointer" data-act="local">一键下载</a></div>`;
+  if (!st.running && !st.error) return '';
   const text = st.running ? `下载中 ${st.done}/${st.total}` : st.error ? '<span style="color:var(--danger)">同步失败</span>' : `${st.synced} 个已下载`;
   return `<div class="row" data-act="local" style="cursor:pointer"><span>${icon('download', 'sm')}本地素材库</span><span>${text}</span></div>
     ${st.running && st.total ? `<div class="bar"><i style="width:${((st.done / st.total) * 100).toFixed(1)}%"></i></div>` : ''}`;
@@ -56,6 +57,7 @@ if (DESK) {
   DESK.onSync?.((st) => {
     const wasRunning = S.sync?.running;
     S.sync = st;
+    if (wasRunning !== st.running) renderSide();
     const box = document.getElementById('sync-mini');
     if (box) box.innerHTML = syncMiniHtml();
     window.dispatchEvent(new CustomEvent('cv:sync', { detail: st }));
@@ -68,6 +70,32 @@ if (DESK) {
   DESK.setTheme?.(document.documentElement.dataset.theme === 'dark');
 }
 const PAGE = 120;
+
+/* ---- 折叠：侧栏分区、作品、BGM 分组共用。状态只存在本机，不跨设备同步 ---- */
+const SHUT_BY_DEFAULT = new Set(['s:cat', 's:storage', 's:tag']);
+const isShut = (key) => S.folds[key] ?? SHUT_BY_DEFAULT.has(key);
+function setFold(key, shut) {
+  S.folds[key] = shut;
+  localStorage.setItem('cv-folds', JSON.stringify(S.folds));
+  const el = $(`[data-key="${key}"]`);
+  el?.classList.toggle('shut', shut);
+  $(`[data-fold="${key}"]`, el || document)?.setAttribute('aria-expanded', !shut);
+  // 收进去的歌不再保持选中，免得误操作看不见的素材
+  if (shut && el?.classList.contains('bgrp') && $$('.card.sel', el).length) {
+    for (const c of $$('.card.sel', el)) S.sel.delete(Number(c.dataset.id));
+    updateCards();
+    renderInspector();
+    renderBatch();
+  }
+}
+const openGroups = () => $$('#grid .bgrp[data-key]:not(.is-empty)');
+function syncFoldAll() {
+  const b = $('[data-act="fold-all"]');
+  if (!b) return;
+  const gs = openGroups();
+  b.classList.toggle('hidden', !gs.length || !!S.q);
+  b.textContent = gs.some((g) => !g.classList.contains('shut')) ? '全部收起' : '全部展开';
+}
 
 export const charById = (id) => S.lib.characters.find((c) => c.id === id);
 export const catById = (id) => S.lib.categories.find((c) => c.id === id);
@@ -242,7 +270,7 @@ export async function loadItems({ append = false, keepSel = false, swap } = {}) 
   const seq = ++reqSeq;
   S.loading = true;
   const query = viewQuery();
-  const limit = isFolderView() ? 1000 : append ? PAGE : Math.max(PAGE, keepSel ? S.items.length : 0);
+  const limit = isFolderView() || S.view.type === 'bgm' ? 1000 : append ? PAGE : Math.max(PAGE, keepSel ? S.items.length : 0);
   let r;
   try {
     r = await api('/assets?' + new URLSearchParams({ ...query, offset: append ? S.items.length : 0, limit }));
@@ -381,9 +409,9 @@ function avatarHtml(c, size) {
 function navItem({ type, id, label, ico, count, drop, more, avatar, cls = '', caret }) {
   const on = S.view.type === type && String(S.view.id ?? '') === String(id ?? '');
   return `<button class="nav-item ${cls} ${on ? 'on' : ''}" data-view="${type}" data-id="${esc(id ?? '')}" ${drop ? `data-drop="${drop}"` : ''}>
-    ${caret !== undefined ? `<span class="caret ${caret ? '' : 'shut'}" data-caret="${esc(id)}">${icon('down', 'sm')}</span>` : ''}
+    ${caret ? `<span class="caret" data-fold="${caret}" aria-expanded="${!isShut(caret)}">${icon('down', 'sm')}</span>` : ''}
     ${avatar || icon(ico)}<span class="label">${esc(label)}</span>
-    ${count !== undefined ? `<span class="count">${count}</span>` : ''}
+    ${count ? `<span class="count">${count}</span>` : ''}
     ${more ? `<span class="more" data-more="${more}">${icon('more', 'sm')}</span>` : ''}</button>`;
 }
 
@@ -398,24 +426,32 @@ function charNav(c, cls) {
   // 有皮肤时，在角色下列出「原皮」和各个皮肤
   const branch = (sk, label, count) =>
     `<button class="nav-item skin-item ${here && curSkin() === sk ? 'on' : ''}" data-view="character" data-id="${c.id}" data-skin="${sk}" data-drop="skin:${c.id}:${sk}">
-      <span class="skin-dot" style="--c:${c.color}"></span><span class="label">${esc(label)}</span><span class="count">${count}</span></button>`;
+      <span class="skin-dot" style="--c:${c.color}"></span><span class="label">${esc(label)}</span><span class="count">${count || ''}</span></button>`;
   const baseCount = c.count - skins.reduce((n, k) => n + k.count, 0);
   return item.replace('nav-item ' + cls + ' on', 'nav-item ' + cls + ' parent-on') + `<div class="skin-branch">${branch('base', '原皮', Math.max(0, baseCount))}${skins.map((k) => branch(k.id, k.name, k.count)).join('')}</div>`;
 }
 
 /** 侧边栏：作品 IP 及其下的角色、精灵 */
 function ipTree(ip) {
-  const open = !S.collapsed.has(ip.id);
+  const key = 'ip:' + ip.id;
   const members = S.lib.characters.filter((c) => c.ipId === ip.id);
   const of = (k) => members.filter((c) => (c.kind || 'character') === k);
   const total = members.reduce((s, c) => s + c.count, 0) + ip.ownCount;
   const ipIcon = coverUrl('ip', ip)
     ? `<span class="avatar square" style="background-image:url(${coverUrl('ip', ip)});--c:${ip.color}"></span>`
     : `<span class="avatar square" style="background:${ip.color}">${icon('layers', 'sm')}</span>`;
-  return `${navItem({ type: 'ip', id: ip.id, label: ip.name, count: total, drop: `ip:${ip.id}`, more: `ip:${ip.id}`, avatar: ipIcon, caret: open, cls: 'ip-item' })}
-    ${open ? `<div class="tree">${of('character').map((c) => charNav(c, 'child')).join('')}
+  return `<div class="fold-sec ${isShut(key) ? 'shut' : ''}" data-key="${key}">${navItem({ type: 'ip', id: ip.id, label: ip.name, count: total, drop: `ip:${ip.id}`, more: `ip:${ip.id}`, avatar: ipIcon, caret: key, cls: 'ip-item' })}
+    <div class="fold"><div class="tree">${of('character').map((c) => charNav(c, 'child')).join('')}
       ${['sprite', 'scene'].map((k) => (of(k).length ? `<div class="side-sub-h child">${KIND_META[k].name}</div>${of(k).map((c) => charNav(c, 'child')).join('')}` : '')).join('')}
-      ${members.length ? '' : `<button class="nav-item child" data-act="new-char-in" data-ip="${ip.id}">${icon('plus', 'sm')}<span class="label muted">添加角色</span></button>`}</div>` : ''}`;
+      ${members.length ? '' : `<button class="nav-item child" data-act="new-char-in" data-ip="${ip.id}">${icon('plus', 'sm')}<span class="label muted">添加角色</span></button>`}</div></div></div>`;
+}
+
+/** 侧栏分区：标题整行可点，收起后只留标题 */
+function sideSec(key, title, body, { act = '', views = [] } = {}) {
+  const shut = isShut(key);
+  return `<div class="side-sec fold-sec ${shut ? 'shut' : ''} ${views.includes(S.view.type) ? 'has-cur' : ''}" data-key="${key}">
+    <div class="side-sec-h"><button class="fold-btn" data-fold="${key}" aria-expanded="${!shut}"><span>${title}</span><span class="caret">${icon('down', 'sm')}</span></button>${act}</div>
+    <div class="fold"><div>${body}</div></div></div>`;
 }
 
 function renderSide() {
@@ -428,50 +464,39 @@ function renderSide() {
     <div class="brand"><button class="icon-btn" data-act="nav" title="收起侧栏（Ctrl+B）">${icon('panel')}</button><span class="spacer"></span>
       <button class="icon-btn" data-act="new-menu" title="新建">${icon('plus')}</button></div>
     <div class="side-scroll">
-      <div class="side-sec" style="margin-top:4px">
-        ${navItem({ type: 'all', label: '全部素材', ico: 'grid', count: st.total ?? 0 })}
-        ${navItem({ type: 'favorite', label: '收藏', ico: 'heart', count: st.favorites ?? 0, drop: 'favorite' })}
-        ${navItem({ type: 'nochar', label: '未关联角色', ico: 'users', count: st.noCharacter ?? 0 })}
-        ${navItem({ type: 'uncategorized', label: '未分类', ico: 'inbox', count: st.uncategorized ?? 0 })}
-        ${navItem({ type: 'trash', label: '回收站', ico: 'trash', count: st.trash ?? 0, drop: 'trash' })}
+      <div class="side-sec first">
+        ${navItem({ type: 'all', label: '全部素材', ico: 'grid', count: st.total })}
+        ${navItem({ type: 'favorite', label: '收藏', ico: 'heart', count: st.favorites, drop: 'favorite' })}
+        ${st.noCharacter || S.view.type === 'nochar' ? navItem({ type: 'nochar', label: '未关联角色', ico: 'users', count: st.noCharacter }) : ''}
+        ${st.uncategorized || S.view.type === 'uncategorized' ? navItem({ type: 'uncategorized', label: '未分类', ico: 'inbox', count: st.uncategorized }) : ''}
+        ${navItem({ type: 'trash', label: '回收站', ico: 'trash', count: st.trash, drop: 'trash' })}
       </div>
-      <div class="side-sec">
-        <div class="side-sec-h"><span>BGM</span><button class="icon-btn" data-act="new-bgm" title="新建 BGM 分类">${icon('plus', 'sm')}</button></div>
-        ${navItem({ type: 'bgm', label: '全部 BGM', ico: 'music', count: st.bgm ?? 0, drop: 'bgm:none' })}
+      ${sideSec('s:bgm', 'BGM', `
+        ${navItem({ type: 'bgm', label: '全部 BGM', ico: 'music', count: st.bgm, drop: 'bgm:none' })}
         ${S.lib.bgmCats.map((c) => navItem({ type: 'bgm', id: c.id, label: c.name, ico: 'folder', count: c.count, drop: `bgm:${c.id}`, more: `bgm:${c.id}` })).join('')}
-        ${S.lib.bgmCats.length && st.bgmNone ? navItem({ type: 'bgm', id: 'none', label: '未分类', ico: 'inbox', count: st.bgmNone, drop: 'bgm:none' }) : ''}
-      </div>
-      <div class="side-sec">
-        <div class="side-sec-h"><span>作品 IP · ${S.lib.ips.length}</span><button class="icon-btn" data-act="new-menu" title="新建">${icon('plus', 'sm')}</button></div>
+        ${S.lib.bgmCats.length && st.bgmNone ? navItem({ type: 'bgm', id: 'none', label: '未分类', ico: 'inbox', count: st.bgmNone, drop: 'bgm:none' }) : ''}`,
+        { views: ['bgm'], act: `<button class="icon-btn" data-act="new-bgm" title="新建 BGM 分类">${icon('plus', 'sm')}</button>` })}
+      ${sideSec('s:ip', '作品 IP', `
         ${S.lib.ips.map((ip) => ipTree(ip)).join('')}
         ${S.lib.ips.length ? '' : `<button class="nav-item" data-act="new-ip">${icon('plus')}<span class="label muted">创建第一个作品 IP</span></button>`}
         ${(() => {
           const loose = characters.filter((c) => !c.ipId);
           return loose.length ? `<div class="side-sub-h">未归属作品</div>${loose.map((c) => charNav(c, '')).join('')}` : '';
-        })()}
-      </div>
-      <div class="side-sec">
-        <div class="side-sec-h"><span>分类</span><button class="icon-btn" data-act="new-cat" title="新建分类">${icon('plus', 'sm')}</button></div>
-        ${categories.map((c) => navItem({ type: 'category', id: c.id, label: c.name, ico: c.icon, count: c.count, drop: `category:${c.id}`, more: `cat:${c.id}` })).join('')}
-      </div>
-      <div class="side-sec">
-        <div class="side-sec-h"><span>存储位置</span></div>
-        ${navItem({ type: 'storage', id: 'local', label: '服务器', ico: 'server', count: st.local ?? 0 })}
-        ${navItem({ type: 'storage', id: 'baidu', label: '百度网盘', ico: 'cloud', count: st.baidu ?? 0 })}
-      </div>
-      ${tags.length ? `<div class="side-sec"><div class="side-sec-h"><span>标签</span></div><div class="tag-cloud">
-        ${tags.slice(0, 40).map((t) => `<button class="${S.view.type === 'tag' && S.view.id === t.name ? 'on' : ''}" data-tag="${esc(t.name)}">#${esc(t.name)}</button>`).join('')}</div></div>` : ''}
+        })()}`, { views: ['ip', 'character'], act: `<button class="icon-btn" data-act="new-menu" title="新建">${icon('plus', 'sm')}</button>` })}
+      ${sideSec('s:cat', '分类', categories.map((c) => navItem({ type: 'category', id: c.id, label: c.name, ico: c.icon, count: c.count, drop: `category:${c.id}`, more: `cat:${c.id}` })).join(''),
+        { views: ['category'], act: `<button class="icon-btn" data-act="new-cat" title="新建分类">${icon('plus', 'sm')}</button>` })}
+      ${sideSec('s:storage', '存储', `
+        ${navItem({ type: 'storage', id: 'local', label: '服务器', ico: 'server', count: fmtSize(st.localBytes) })}
+        ${b.bound ? navItem({ type: 'storage', id: 'baidu', label: '百度网盘', ico: 'cloud', count: b.total ? `${fmtSize(b.used)} / ${fmtSize(b.total)}` : '已绑定' })
+          : b.enabled || b.isAdmin ? `<button class="nav-item" data-act="bind">${icon('cloud')}<span class="label">百度网盘</span><span class="count link">${b.enabled ? '去绑定' : '去配置'}</span></button>` : ''}
+        ${b.bound && b.total ? `<div class="bar side-bar"><i style="width:${Math.min(100, (b.used / b.total) * 100).toFixed(1)}%"></i></div>` : ''}
+        ${DESK && S.sync ? `<button class="nav-item" data-act="local">${icon('download')}<span class="label">本地素材库</span><span class="count">${S.sync.libraryDir ? S.sync.synced || '' : '未设置'}</span></button>` : ''}`, { views: ['storage'] })}
+      ${tags.length ? sideSec('s:tag', '标签', `<div class="tag-cloud">
+        ${tags.slice(0, 40).map((t) => `<button class="${S.view.type === 'tag' && S.view.id === t.name ? 'on' : ''}" data-tag="${esc(t.name)}">#${esc(t.name)}</button>`).join('')}</div>`, { views: ['tag'] }) : ''}
     </div>
     <div class="side-foot">
       ${S.oldDesktop ? `<button class="update-tip" data-act="get-desktop">${icon('download', 'sm')}<span>客户端有新版本<small>当前 ${esc(S.oldDesktop)}，点此下载 ${DESKTOP_VERSION}</small></span></button>` : ''}
-      <div class="storage-mini">
-        <div class="row"><span>${icon('server', 'sm')}服务器</span><span>${fmtSize(st.localBytes)}</span></div>
-        <div class="row"><span>${icon('cloud', 'sm')}百度网盘</span><span>${
-          !b.enabled ? (b.isAdmin ? '<a style="color:var(--accent);cursor:pointer" data-act="bind">去配置</a>' : '<span class="muted">未启用</span>') : b.bound ? (b.total ? `${fmtSize(b.used)} / ${fmtSize(b.total)}` : '已绑定') : '<a style="color:var(--accent);cursor:pointer" data-act="bind">去绑定</a>'
-        }</span></div>
-        ${b.bound && b.total ? `<div class="bar"><i style="width:${Math.min(100, (b.used / b.total) * 100).toFixed(1)}%"></i></div>` : ''}
-        ${DESK ? `<div id="sync-mini">${syncMiniHtml()}</div>` : ''}
-      </div>
+      ${DESK ? `<div class="storage-mini" id="sync-mini">${syncMiniHtml()}</div>` : ''}
       <div class="user-row">
         <span class="avatar">${esc(S.me.username.slice(0, 1).toUpperCase())}</span>
         <b>${esc(S.me.username)}</b><span class="sync-dot ${S.online ? 'on' : ''}" title="多端实时同步"></span>
@@ -519,6 +544,7 @@ function renderTop() {
 function renderToolbar() {
   const el = $('#toolbar');
   el.innerHTML = `<div class="seg" data-kinds>${KINDS.map(([k, n, ic]) => `<button data-kind="${k}" class="${S.kind === k ? 'on' : ''}">${icon(ic, 'sm')}<span class="hide-m">${n}</span></button>`).join('')}</div>
+    <div class="bgm-tools"><button class="btn ghost sm" data-act="new-bgm">${icon('plus', 'sm')}新建分类</button><button class="btn ghost sm" data-act="fold-all"></button></div>
     <div class="spacer"></div>
     <button class="btn ghost sm" data-act="sort">${icon('sort', 'sm')}${SORTS[S.sort]}</button>
     <input type="range" class="size-range" min="140" max="420" step="10" value="${S.size}" title="缩略图大小" data-size>`;
@@ -527,6 +553,7 @@ function renderToolbar() {
     localStorage.setItem('cv-size', S.size);
     renderGrid({ animate: false });
   };
+  syncFoldAll();
 }
 
 /* ================= 角色主页 ================= */
@@ -596,7 +623,7 @@ function audioTile(a, big) {
   return `<div class="audio-tile ${playing ? 'playing' : ''}" style="--c:${c}" data-audio="${a.id}">
     <div class="wave">${bars}</div>
     <div class="row"><button class="play-btn" data-play="${a.id}">${icon(playing ? 'pause' : 'play')}</button>
-      <span style="font-size:12px;opacity:.85">${esc((a.ext || '').toUpperCase())}</span><span class="dur">${fmtDur(a.duration)}</span></div></div>`;
+      <span style="font-size: var(--t-xs);opacity:.85">${esc((a.ext || '').toUpperCase())}</span><span class="dur">${fmtDur(a.duration)}</span></div></div>`;
 }
 
 function cardHtml(a) {
@@ -623,31 +650,53 @@ function cardHtml(a) {
 
 /* ---- BGM：歌单式列表 ---- */
 const BGM_IDEAS = ['日常', '战斗', '温情', '悲伤', '紧张', '欢快', '片头片尾'];
+/** 「全部 BGM」按分类分组；搜索时只留有结果的组，并全部展开 */
+const bgmGrouped = () => S.view.type === 'bgm' && !S.view.id && S.lib.bgmCats.length > 0;
+function bgmGroups() {
+  const by = new Map();
+  for (const a of S.items) {
+    const k = bgmById(a.bgmId) ? a.bgmId : 'none';
+    by.has(k) ? by.get(k).push(a) : by.set(k, [a]);
+  }
+  const g = (id, name, count) => ({ key: 'g:' + id, id, name, items: by.get(id) || [], n: S.q ? (by.get(id) || []).length : count });
+  const all = [...S.lib.bgmCats.map((c) => g(c.id, c.name, c.count)), g('none', '未分类', S.lib.stats.bgmNone)];
+  return all.filter((x) => x.items.length || (x.id !== 'none' && !S.q));
+}
+/** 页面上从上到下的顺序：连续播放、Shift 选择、方向键都按它来 */
+const inOrder = (openOnly) => (bgmGrouped() ? bgmGroups().filter((g) => !openOnly || S.q || !isShut(g.key)).flatMap((g) => g.items) : S.items);
+const isPlaying = (id) => S.playingId === id && S.audio && !S.audio.paused;
+
+function bgmRow(a) {
+  const on = isPlaying(a.id);
+  const title = a.ext && a.name.toLowerCase().endsWith('.' + a.ext) ? a.name.slice(0, -a.ext.length - 1) : a.name;
+  return `<div class="card brow ${on ? 'playing' : ''} ${S.sel.has(a.id) ? 'sel' : ''}" data-id="${a.id}" data-audio="${a.id}" draggable="true" title="${esc(a.name)}">
+    <button class="play-btn" data-play="${a.id}">${icon(on ? 'pause' : 'play')}</button>
+    <span class="bt">${esc(title)}</span>
+    <span class="bg">${a.tags.slice(0, 3).map((t) => '#' + esc(t)).join(' ')}</span>
+    <button class="fav ${a.favorite ? 'on' : ''}" data-fav="${a.id}" title="收藏">${icon('heart', 'sm')}</button>
+    <span class="bs">${fmtSize(a.size)}</span><span class="bd">${fmtDur(a.duration) || '--'}</span></div>`;
+}
+
+function bgmGroupHtml(g) {
+  const more = g.id === 'none' ? '' : `<button class="icon-btn more" data-more="bgm:${g.id}" title="更多">${icon('more', 'sm')}</button>`;
+  const drop = `data-key="${g.key}" data-drop="bgm:${g.id}"`;
+  if (!g.items.length)
+    return `<section class="bgrp is-empty" ${drop}><div class="bgrp-h"><button class="fold-btn" data-bgm-up="${g.id}"><span class="caret"></span><b>${esc(g.name)}</b><span class="sec-hint">拖入或点击上传</span></button>${more}</div></section>`;
+  const shut = !S.q && isShut(g.key);
+  return `<section class="bgrp fold-sec ${shut ? 'shut' : ''} ${g.items.some((a) => isPlaying(a.id)) ? 'has-playing' : ''}" ${drop}>
+    <div class="bgrp-h"><button class="fold-btn" ${S.q ? 'disabled' : `data-fold="${g.key}"`} aria-expanded="${!shut}"><span class="caret">${S.q ? '' : icon('down', 'sm')}</span><b>${esc(g.name)}</b><span class="n">${g.n}</span><span class="eq" title="正在播放"><i></i><i></i><i></i></span></button>${more}</div>
+    <div class="fold"><div>${g.items.map(bgmRow).join('')}</div></div></section>`;
+}
+
 function bgmHtml() {
+  if (S.q && !S.items.length) return emptyHtml();
+  if (bgmGrouped()) return `<div class="blist">${bgmGroups().map(bgmGroupHtml).join('')}</div>`;
   const cats = S.lib.bgmCats;
-  const st = S.lib.stats;
-  const cur = S.view.id || '';
-  const tab = (id, name, n) => `<button class="bgm-tab ${String(cur) === String(id) ? 'on' : ''}" data-view="bgm" data-id="${id}" data-drop="bgm:${id || 'none'}">${esc(name)}<span>${n}</span></button>`;
-  const tabs = `<div class="bgm-tabs">${tab('', '全部', st.bgm)}${cats.map((c) => tab(c.id, c.name, c.count)).join('')}${cats.length && st.bgmNone ? tab('none', '未分类', st.bgmNone) : ''}
-    <button class="bgm-tab add" data-act="new-bgm">${icon('plus', 'sm')}新建分类</button></div>`;
   const left = BGM_IDEAS.filter((n) => !cats.some((c) => c.name === n));
-  const ideas = cur || st.bgm || !left.length ? '' : `<div class="bgm-ideas"><span class="muted">常用分类，点一下就建好：</span>${left.map((n) => `<button class="chip pick" data-act="bgm-idea" data-name="${n}">${icon('plus', 'sm')}${n}</button>`).join('')}</div>`;
-  if (S.q && !S.items.length) return tabs + emptyHtml();
+  const ideas = S.view.id || !left.length || cats.length ? '' : `<div class="bgm-ideas"><span class="muted">常用分类，点一下就建好：</span>${left.map((n) => `<button class="chip pick" data-act="bgm-idea" data-name="${n}">${icon('plus', 'sm')}${n}</button>`).join('')}</div>`;
   if (!S.items.length)
-    return `${tabs}${ideas}<div class="sec-empty" data-act="upload">${icon('music')}<span>把 BGM 拖进来，或点击上传。拖入整个文件夹会按子文件夹自动分类</span></div>`;
-  const rows = S.items.map((a) => {
-    const on = S.playingId === a.id && S.audio && !S.audio.paused;
-    const cat = bgmById(a.bgmId);
-    const title = a.ext && a.name.toLowerCase().endsWith('.' + a.ext) ? a.name.slice(0, -a.ext.length - 1) : a.name;
-    return `<div class="card brow ${on ? 'playing' : ''} ${S.sel.has(a.id) ? 'sel' : ''}" data-id="${a.id}" data-audio="${a.id}" draggable="true" title="${esc(a.name)}">
-      <button class="play-btn" data-play="${a.id}">${icon(on ? 'pause' : 'play')}</button>
-      <span class="bt">${esc(title)}</span>
-      <span class="bc">${cur ? '' : esc(cat?.name || '未分类')}</span>
-      <span class="bg">${a.tags.slice(0, 3).map((t) => '#' + esc(t)).join(' ')}</span>
-      <button class="fav ${a.favorite ? 'on' : ''}" data-fav="${a.id}" title="收藏">${icon('heart', 'sm')}</button>
-      <span class="bx">${esc((a.ext || '').toUpperCase())}</span><span class="bs">${fmtSize(a.size)}</span><span class="bd">${fmtDur(a.duration) || '--'}</span></div>`;
-  }).join('');
-  return `${tabs}${ideas}<div class="blist">${rows}</div>`;
+    return `${ideas}<div class="sec-empty" data-act="upload">${icon('music')}<span>把 BGM 拖进来，或点击上传。拖入整个文件夹会按子文件夹自动分类</span></div>`;
+  return `${ideas}<div class="blist">${S.items.map(bgmRow).join('')}</div>`;
 }
 
 function emptyHtml() {
@@ -759,8 +808,9 @@ export function renderGrid(opt = {}) {
   if (!el || S.itemsKey !== viewKey()) return;
   const html = gridHtml(el.clientWidth || 800);
   $('#more').textContent = isFolderView() || !S.items.length ? '' : S.items.length < S.total ? '加载更多…' : S.total > 30 ? `已显示全部 ${S.total} 项` : '';
-  if (opt.fresh) return (el.innerHTML = html);
+  if (opt.fresh) return (el.innerHTML = html), syncFoldAll();
   updateList(el, html, $('#content'), { animate: opt.animate !== false, anchorSel: isFolderView() && !S.q ? '.folder-sec' : null });
+  syncFoldAll();
 }
 
 function gridHtml(width) {
@@ -805,7 +855,7 @@ function select(id, e) {
     S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id);
     S.anchor = id;
   } else if (e && e.shiftKey && S.anchor != null) {
-    const ids = S.items.map((a) => a.id);
+    const ids = inOrder(true).map((a) => a.id);
     const [x, y] = [ids.indexOf(S.anchor), ids.indexOf(id)].sort((p, q) => p - q);
     S.sel = new Set(ids.slice(x, y + 1));
   } else {
@@ -836,7 +886,7 @@ function openAsset(a) {
 export function togglePlay(id) {
   const a = itemById(id) || S.playlist?.find((x) => x.id === id);
   if (!a) return;
-  if (S.view.type === 'bgm' && itemById(id)) S.playlist = S.items; // 切到别的页面后仍按这个列表接着放
+  if (S.view.type === 'bgm' && itemById(id)) S.playlist = inOrder(); // 切到别的页面后仍按这个列表接着放
   else if (a.section !== 'bgm') S.playlist = null;
   if (S.playingId === id && S.audio) {
     S.audio.paused ? S.audio.play() : S.audio.pause();
@@ -870,6 +920,7 @@ function syncPlayState() {
     const b = $('.play-btn', t);
     if (b) b.innerHTML = icon(on ? 'pause' : 'play');
   }
+  for (const g of openGroups()) g.classList.toggle('has-playing', !!$('.brow.playing', g));
   const pb = $('#player .play-btn');
   if (pb) pb.innerHTML = icon(playing ? 'pause' : 'play');
 }
@@ -1075,7 +1126,7 @@ export function renderInspector() {
       ${preview}
       <div class="insp-name"><input class="input" value="${esc(a.name)}" data-f="name" ${trash ? 'disabled' : ''}></div>
       <div class="insp-row"><span class="stars">${[1, 2, 3, 4, 5].map((n) => `<button class="${n <= a.rating ? 'on' : ''}" data-star="${n}">${icon('star')}</button>`).join('')}</span>
-        <span class="muted" style="font-size:12px;margin-left:auto">${timeAgo(a.createdAt)}添加</span></div>
+        <span class="muted" style="font-size: var(--t-xs);margin-left:auto">${timeAgo(a.createdAt)}添加</span></div>
 
       ${a.section === 'bgm' ? `<div class="insp-sec"><h4>BGM 分类</h4>
         <button class="btn block" style="justify-content:flex-start" data-i="bgm">${icon(bgmById(a.bgmId) ? 'folder' : 'inbox')}${esc(bgmById(a.bgmId)?.name || '未分类')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>` : `
@@ -1268,7 +1319,7 @@ function renderFolderInfo(el) {
     const n = (k) => S.items.filter((a) => a.kind === k).length;
     return put(`<div class="insp-head"><b>${esc(viewTitle())}</b></div><div class="insp-body"><div class="insp-sec" style="margin-top:0"><h4>基本信息</h4><dl class="kv">
       <dt>文件数</dt><dd>${S.total}</dd>${all ? `<dt>占用空间</dt><dd>${fmtSize(S.items.reduce((s, a) => s + a.size, 0))}</dd>${['image', 'audio', 'video', 'other'].filter(n).map((k) => `<dt>${KIND_NAME[k]}</dt><dd>${n(k)}</dd>`).join('')}` : ''}</dl></div>
-      <p class="muted" style="font-size:12.5px;margin:18px 0 0">选中一个素材可查看详情。</p></div>`);
+      <p class="muted" style="font-size: var(--t-sm);margin:18px 0 0">选中一个素材可查看详情。</p></div>`);
   }
   const size = S.items.reduce((s, a) => s + a.size, 0);
   const typeName = isIp ? '作品' : kindMeta(f).name;
@@ -1282,10 +1333,10 @@ function renderFolderInfo(el) {
     breakdown = skinRows + `<div class="insp-sec"><h4>分区 · ${esc(skinName(curSkin()))}</h4>`;
     const inSkin = S.items.filter((a) => (a.skinId || 'base') === curSkin());
     const cnt = (k) => inSkin.filter((a) => (CHAR_SECTIONS.some(([s]) => s === a.section) ? a.section : 'other') === k).length;
-    breakdown += `<div class="sec-list">${CHAR_SECTIONS.map(([k, n, ic]) => `<button class="sec-row" data-jump="${k}">${icon(ic, 'sm')}<span>${n}</span><b>${cnt(k)}</b></button>`).join('')}</div></div>`;
+    breakdown += `<div class="sec-list">${CHAR_SECTIONS.map(([k, n, ic]) => `<button class="sec-row" data-jump="${k}">${icon(ic, 'sm')}<span>${n}</span><b>${cnt(k) || ''}</b></button>`).join('')}</div></div>`;
   } else if (isIp) {
     const members = S.lib.characters.filter((c) => c.ipId === f.id);
-    breakdown = `<div class="insp-sec"><h4>成员</h4><div class="sec-list">${members.map((c) => `<button class="sec-row" data-view="character" data-id="${c.id}">${icon(kindMeta(c).icon, 'sm')}<span>${esc(c.name)}</span><b>${c.count}</b></button>`).join('') || '<span class="muted" style="font-size:12.5px">还没有角色、精灵或场景</span>'}</div></div>`;
+    breakdown = `<div class="insp-sec"><h4>成员</h4><div class="sec-list">${members.map((c) => `<button class="sec-row" data-view="character" data-id="${c.id}">${icon(kindMeta(c).icon, 'sm')}<span>${esc(c.name)}</span><b>${c.count || ''}</b></button>`).join('') || '<span class="muted" style="font-size: var(--t-sm)">还没有角色、精灵或场景</span>'}</div></div>`;
   }
   put(`<div class="insp-head"><b>${typeName}信息</b><button class="icon-btn" data-fi="edit" title="编辑">${icon('edit')}</button></div>
     <div class="insp-body">
@@ -1323,8 +1374,8 @@ function renderMulti(el) {
   el.dataset.for = el.dataset.mode = '';
   el.innerHTML = `<div class="insp-head"><b>已选择 ${sel.length} 项</b><button class="icon-btn" data-i="close">${icon('x')}</button></div>
     <div class="insp-body"><div class="multi-hero"><div class="stack">${imgs.map((a) => `<div style="background-image:url(${thumbUrl(a)})"></div>`).join('') || '<div></div><div></div><div></div>'}</div>
-      <b>${sel.length} 个素材</b><div class="muted" style="font-size:12.5px;margin-top:4px">共 ${fmtSize(size)}</div></div>
-      <p class="muted" style="font-size:12.5px;text-align:center">使用底部操作栏批量修改，或把它们拖到左侧的角色 / 分类上</p></div>`;
+      <b>${sel.length} 个素材</b><div class="muted" style="font-size: var(--t-sm);margin-top:4px">共 ${fmtSize(size)}</div></div>
+      <p class="muted" style="font-size: var(--t-sm);text-align:center">使用底部操作栏批量修改，或把它们拖到左侧的角色 / 分类上</p></div>`;
   $('[data-i=close]', el).onclick = clearSel;
 }
 
@@ -1398,6 +1449,9 @@ async function readEntries(entries, dir = '') {
   return out;
 }
 
+/** 上传到指定 BGM 分类（id 为 none 或空时是未分类） */
+const bgmPreset = (id) => ({ characterIds: [], section: 'bgm', bgmId: bgmById(Number(id))?.id || null, label: `BGM · ${bgmById(Number(id))?.name || '未分类'}` });
+
 /* ================= 全局事件 ================= */
 function bindGlobal() {
   const root = $('.app');
@@ -1405,13 +1459,10 @@ function bindGlobal() {
   // 点击委托
   root.addEventListener('click', async (e) => {
     const t = e.target;
-    const caret = t.closest('[data-caret]');
-    if (caret) {
-      const id = Number(caret.dataset.caret);
-      S.collapsed.has(id) ? S.collapsed.delete(id) : S.collapsed.add(id);
-      localStorage.setItem('cv-collapsed', JSON.stringify([...S.collapsed]));
-      return renderSide();
-    }
+    const fold = t.closest('[data-fold]');
+    if (fold) return setFold(fold.dataset.fold, !isShut(fold.dataset.fold)), syncFoldAll();
+    const bup = t.closest('[data-bgm-up]');
+    if (bup) return pickFiles((files) => uploadBgm(files, bgmPreset(bup.dataset.bgmUp)));
     const more = t.closest('[data-more]');
     if (more) {
       e.stopPropagation();
@@ -1512,8 +1563,18 @@ function bindGlobal() {
   // 已有素材拖到：侧边栏角色 / 作品 / 分类，作品页的角色卡，或文件夹里的某个分区
   const isCards = (e) => !!S.nativeDrag || e.dataTransfer?.types?.includes('application/x-cv-assets');
   const cardTarget = (e) => e.target.closest?.('[data-drop], [data-sec]');
+  let springOn = null, springT = 0;
+  const stopSpring = () => (clearTimeout(springT), (springOn = null));
+  root.addEventListener('dragend', stopSpring);
+  root.addEventListener('drop', stopSpring);
   root.addEventListener('dragover', (e) => {
     if (!isCards(e)) return;
+    const head = e.target.closest?.('.side-sec.shut > .side-sec-h, .ip-item[data-view]');
+    const sec = head?.closest('.fold-sec.shut');
+    if (sec !== springOn) {
+      stopSpring();
+      if (sec) (springOn = sec), (springT = setTimeout(() => setFold(sec.dataset.key, false), 600));
+    }
     const tgt = cardTarget(e);
     $$('.drop-target').forEach((x) => x !== tgt && x.classList.remove('drop-target'));
     if (!tgt) return;
@@ -1559,11 +1620,11 @@ function bindGlobal() {
   const hasFiles = (e) => !S.nativeDrag && e.dataTransfer?.types?.includes('Files');
   window.addEventListener('drop', (e) => S.nativeDrag && (e.preventDefault(), e.stopImmediatePropagation(), (S.nativeDrag = null)));
   window.addEventListener('dragover', (e) => S.nativeDrag && e.preventDefault());
-  const secUnder = (e) => (isFolderView() ? e.target.closest?.('.folder-sec[data-sec]') : null);
+  const secUnder = (e) => (isFolderView() ? e.target.closest?.('.folder-sec[data-sec]') : bgmGrouped() ? e.target.closest?.('.bgrp') : null);
   window.addEventListener('dragenter', (e) => {
     if (!hasFiles(e)) return;
     depth++;
-    if (!dz && !isFolderView()) {
+    if (!dz && !isFolderView() && !bgmGrouped()) {
       dz = h(`<div class="dropzone"><div>${icon('upload')}<b>松开即可上传</b><span class="muted">支持图片、语音、视频等任意文件</span></div></div>`);
       document.body.append(dz);
     }
@@ -1600,7 +1661,7 @@ function bindGlobal() {
     }
     const files = dropNotes([...e.dataTransfer.files]);
     if (!files.length) return;
-    if (S.view.type === 'bgm') return uploadBgm(files, viewPreset());
+    if (S.view.type === 'bgm') return uploadBgm(files, sec ? bgmPreset(sec.dataset.drop.split(':')[1]) : viewPreset());
     // 图片直接拖到角色 / 作品的大封面上：裁剪后设为封面
     if (e.target.closest?.('.hero-cover') && files[0].type.startsWith('image/')) {
       const c = curChar();
@@ -1633,7 +1694,7 @@ function bindGlobal() {
     if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel.size) trashSelected();
     if (e.key === 'a' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      S.sel = new Set(S.items.map((a) => a.id));
+      S.sel = new Set(inOrder(true).map((a) => a.id));
       updateCards();
       renderInspector();
       renderBatch();
@@ -1647,10 +1708,11 @@ function bindGlobal() {
       openAsset(itemById([...S.sel][0]));
     }
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && S.sel.size === 1) {
-      const i = S.items.findIndex((a) => S.sel.has(a.id)) + (e.key === 'ArrowRight' ? 1 : -1);
-      if (S.items[i]) {
-        select(S.items[i].id);
-        $(`.card[data-id="${S.items[i].id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      const list = inOrder(true);
+      const i = list.findIndex((a) => S.sel.has(a.id)) + (e.key === 'ArrowRight' ? 1 : -1);
+      if (list[i]) {
+        select(list[i].id);
+        $(`.card[data-id="${list[i].id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
     }
   });
@@ -1798,7 +1860,14 @@ const actions = {
   upload: () => pickFiles((files) => (S.view.type === 'bgm' ? uploadBgm(files, viewPreset()) : openUpload(files, viewPreset()))),
   'new-bgm': async () => {
     const id = await newBgmCat();
+    if (id && S.view.type === 'bgm' && !S.view.id) return renderGrid();
     if (id) setView({ type: 'bgm', id });
+  },
+  'fold-all': () => {
+    const gs = openGroups();
+    const shut = gs.some((g) => !g.classList.contains('shut'));
+    for (const g of gs) setFold(g.dataset.key, shut);
+    syncFoldAll();
   },
   'bgm-idea': (btn) => newBgmCat(btn.dataset.name),
   'new-char': () => characterModal(),

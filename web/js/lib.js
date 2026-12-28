@@ -423,7 +423,7 @@ export function cropSquare(src, title = '裁剪封面') {
     const body = h(`<div class="crop">
       <div class="crop-stage"><img alt="" draggable="false"><div class="crop-ring"></div><div class="crop-loading">${icon('loader', 'spin')}</div></div>
       <div class="crop-zoom">${icon('image', 'sm')}<input type="range" min="1" max="4" step="0.01" value="1">${icon('image')}</div>
-      <p class="muted" style="font-size:12.5px;text-align:center;margin:6px 0 0">拖动图片调整位置，滚轮或滑块缩放</p></div>`);
+      <p class="muted" style="font-size: var(--t-sm);text-align:center;margin:6px 0 0">拖动图片调整位置，滚轮或滑块缩放</p></div>`);
     let done = false;
     const m = modal({
       title,
