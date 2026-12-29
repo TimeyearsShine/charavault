@@ -74,7 +74,7 @@ export function serialize(r) {
     storage: r.storage, hasThumb: !!r.has_thumb, categoryId: r.category_id,
     note: r.note, rating: r.rating, favorite: !!r.favorite, status: r.status,
     section: r.section || null, ipId: r.ip_id || null, originalName: r.original_name || null, skinId: r.skin_id || null, bgmId: r.bgm_id || null,
-    ...(r.kind === 'font' ? { font: r.font_meta ? JSON.parse(r.font_meta) : null } : {}),
+    ...(r.kind === 'font' ? { font: r.font_meta ? JSON.parse(r.font_meta) : null, fontGroup: r.font_group || null } : {}),
     createdAt: r.created_at, updatedAt: r.updated_at, deletedAt: r.deleted_at,
     characterIds: r.char_ids ? String(r.char_ids).split(',').map(Number) : [],
     tags: r.tag_names ? String(r.tag_names).split('\u001f') : [],
@@ -120,10 +120,10 @@ export function listAssets(userId, q) {
     const like = `%${q.q.replace(/[%_!]/g, (m) => '!' + m)}%`;
     add(
       `(a.name LIKE ? ESCAPE '!' OR a.note LIKE ? ESCAPE '!'
-      OR (json_extract(a.font_meta, '$.family') || ' ' || json_extract(a.font_meta, '$.familyEn') || ' ' || json_extract(a.font_meta, '$.style')) LIKE ? ESCAPE '!'
+      OR (json_extract(a.font_meta, '$.family') || ' ' || json_extract(a.font_meta, '$.familyEn') || ' ' || json_extract(a.font_meta, '$.style')) LIKE ? ESCAPE '!' OR a.font_group LIKE ? ESCAPE '!'
       OR EXISTS (SELECT 1 FROM asset_tags at JOIN tags t ON t.id = at.tag_id WHERE at.asset_id = a.id AND t.name LIKE ? ESCAPE '!')
       OR EXISTS (SELECT 1 FROM asset_characters ac JOIN characters c ON c.id = ac.character_id WHERE ac.asset_id = a.id AND c.name LIKE ? ESCAPE '!'))`,
-      like, like, like, like, like,
+      like, like, like, like, like, like,
     );
   }
   const w = where.join(' AND ');

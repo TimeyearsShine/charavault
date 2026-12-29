@@ -139,6 +139,7 @@ addColumn('assets', 'bgm_id', 'INTEGER REFERENCES bgm_cats(id) ON DELETE SET NUL
 
 /* ---- 字体库：assets.kind = section = 'font'，font_meta 为字体名称、字重等（JSON） ---- */
 addColumn('assets', 'font_meta', 'TEXT');
+addColumn('assets', 'font_group', 'TEXT'); // 手动指定的分组名，空 = 按字体名自动分组
 
 export const now = () => Date.now();
 

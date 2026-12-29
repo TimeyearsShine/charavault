@@ -514,11 +514,12 @@ api.post(
     const uid = req.user.id;
     const own = ids.map(Number).filter((id) => getRaw(uid, id));
     const errors = [];
-    if (['trash', 'restore', 'favorite', 'category', 'addCharacter', 'removeCharacter', 'addTag', 'removeTag', 'rating', 'section', 'ip', 'place', 'bgm'].includes(action)) {
+    if (['trash', 'restore', 'favorite', 'category', 'addCharacter', 'removeCharacter', 'addTag', 'removeTag', 'rating', 'section', 'ip', 'place', 'bgm', 'fontGroup'].includes(action)) {
       tx(() => {
         for (const id of own) {
           // 字体不能放进角色、作品或分类
           if (['category', 'addCharacter', 'section', 'ip', 'place'].includes(action) && getRaw(uid, id).kind === 'font') continue;
+          if (action === 'fontGroup') db.prepare("UPDATE assets SET font_group = ?, updated_at = ? WHERE id = ? AND kind = 'font'").run(String(value ?? '').trim().slice(0, 60) || null, now(), id);
           if (action === 'trash') db.prepare('UPDATE assets SET deleted_at = ? WHERE id = ?').run(now(), id);
           if (action === 'restore') db.prepare('UPDATE assets SET deleted_at = NULL WHERE id = ?').run(id);
           if (action === 'favorite') db.prepare('UPDATE assets SET favorite = ?, updated_at = ? WHERE id = ?').run(value ? 1 : 0, now(), id);

@@ -64,14 +64,15 @@ function syncKids(oldP, newP, pool) {
       if (c && c.nodeType === n.nodeType && c.localName === n.localName) m = c;
     }
     if (m) {
-      if (m === cur) cur = cur.nextSibling;
-      else oldP.insertBefore(m, cur);
+      if (m !== cur) oldP.insertBefore(m, cur);
       syncNode(m, n, pool);
+      cur = m.nextSibling; // 里层可能把后面的卡片移走了，所以处理完再取下一个
     } else {
       // 新容器里可能装着已有的卡片（例如列数变化），所以逐层放入而不是整块克隆
       const e = n.cloneNode(false);
       oldP.insertBefore(e, cur);
       if (n.nodeType === 1) n.localName === 'svg' ? (e.innerHTML = n.innerHTML) : syncKids(e, n, pool);
+      cur = e.nextSibling;
     }
   }
   while (cur) {

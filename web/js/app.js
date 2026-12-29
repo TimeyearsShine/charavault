@@ -719,11 +719,12 @@ function watchFonts() {
   $$('.flive').forEach((e) => faceWatch.observe(e));
 }
 
-/** 同一字体家族的不同字重收在一组 */
+/** 同一字体家族的不同字重收在一组；手动指定过分组的以手动为准 */
+const groupName = (a) => a.fontGroup || fontName(a);
 function fontGroups() {
   const by = new Map();
   for (const a of S.items) {
-    const k = fontName(a);
+    const k = groupName(a);
     by.has(k) ? by.get(k).push(a) : by.set(k, [a]);
   }
   return [...by].map(([name, items]) => ({ key: 'f:' + encodeURIComponent(name), name, items: items.sort((p, q) => (p.font?.weight || 0) - (q.font?.weight || 0) || Number(!!p.font?.italic) - Number(!!q.font?.italic) || p.id - q.id) }));
@@ -734,10 +735,10 @@ function installBtn(ids, label = '安装') {
   if (ids.every((id) => S.fontsOn.has(id))) return `<span class="fstate ok" title="剪辑软件里可以直接选到">${icon('check', 'sm')}已安装</span>`;
   return `<button class="btn sm" data-font-in="${ids.join(',')}">${label}</button>`;
 }
-function fontRow(a, inGroup) {
+function fontRow(a, inGroup, label) {
   const f = a.font;
-  return `<div class="card frow ${S.sel.has(a.id) ? 'sel' : ''}" data-id="${a.id}" draggable="true" title="${esc(a.name)}">
-    <div class="fn"><b>${esc(inGroup ? f?.style || a.name : fontName(a))}</b><small>${[inGroup ? '' : f?.style, f?.vf ? '可变字体' : '', f?.zh === false ? '无中文' : ''].filter(Boolean).map(esc).join(' · ')}</small></div>
+  return `<div class="card frow ${S.sel.has(a.id) ? 'sel' : ''}" data-id="${a.id}" ${inGroup ? '' : `data-drop="font:${encodeURIComponent(groupName(a))}"`} draggable="true" title="${esc(a.name)}">
+    <div class="fn"><b>${esc(inGroup ? label : fontName(a))}</b><small>${[inGroup ? '' : f?.style, f?.vf ? '可变字体' : '', f?.zh === false ? '无中文' : ''].filter(Boolean).map(esc).join(' · ')}</small></div>
     <div class="fp">${fontPreview(a)}</div>
     <button class="fav ${a.favorite ? 'on' : ''}" data-fav="${a.id}" title="收藏">${icon('heart', 'sm')}</button>
     <div class="fa">${installBtn([a.id])}</div></div>`;
@@ -746,12 +747,46 @@ function fontHtml() {
   if (!S.items.length) return S.q ? emptyHtml() : `<div class="sec-empty" data-act="upload">${icon('type')}<span>把字体文件或整个文件夹拖进来，或点击上传（TTF、OTF、TTC）</span></div>`;
   const tip = canInstall ? '' : `<p class="font-tip">${DESK ? '更新客户端后，可以一键把字体装到这台电脑。' : '在桌面客户端里打开，可以一键把字体装到这台电脑，剪辑软件里就能直接选。'}<button data-act="get-desktop">${DESK ? '下载新版本' : '下载客户端'}</button></p>`;
   return `${tip}<div class="blist">${fontGroups().map((g) => {
-    if (g.items.length < 2) return fontRow(g.items[0]);
+    if (g.items.length < 2 && !g.items[0].fontGroup) return fontRow(g.items[0]);
+    const mixed = g.items.some((a) => fontName(a) !== g.name); // 组里有别的字体时写全名
     const shut = !S.q && isShut(g.key);
-    return `<section class="bgrp fold-sec ${shut ? 'shut' : ''}" data-key="${g.key}">
-      <div class="bgrp-h"><button class="fold-btn" ${S.q ? 'disabled' : `data-fold="${g.key}"`} aria-expanded="${!shut}"><span class="caret">${S.q ? '' : icon('down', 'sm')}</span><b>${esc(g.name)}</b><span class="n">${g.items.length}</span></button>${installBtn(g.items.map((a) => a.id), '整组安装')}</div>
-      <div class="fold"><div>${g.items.map((a) => fontRow(a, true)).join('')}</div></div></section>`;
+    return `<section class="bgrp fold-sec ${shut ? 'shut' : ''}" data-key="${g.key}" data-drop="font:${encodeURIComponent(g.name)}">
+      <div class="bgrp-h"><button class="fold-btn" ${S.q ? 'disabled' : `data-fold="${g.key}"`} aria-expanded="${!shut}"><span class="caret">${S.q ? '' : icon('down', 'sm')}</span><b>${esc(g.name)}</b><span class="n">${g.items.length}</span></button><button class="icon-btn sm more" data-font-more="${esc(g.name)}" title="分组操作">${icon('more', 'sm')}</button>${installBtn(g.items.map((a) => a.id), '整组安装')}</div>
+      <div class="fold"><div>${g.items.map((a) => fontRow(a, true, mixed ? fontFull(a) : a.font?.style || a.name)).join('')}</div></div></section>`;
   }).join('')}</div>`;
+}
+
+/* 手动分组 */
+async function setFontGroup(ids, name) {
+  if (!ids.length) return;
+  const r = await batch('fontGroup', name, ids);
+  if (r) toast(name ? `已把 ${ids.length} 个字体放进「${name}」` : '已恢复自动分组');
+  renderInspector();
+}
+function fontGroupMenu(anchor, ids) {
+  const sel = S.items.filter((a) => ids.includes(a.id));
+  const cur = new Set(sel.map(groupName));
+  const names = S.items.length && S.items.every((a) => a.kind === 'font') ? fontGroups().map((g) => g.name).sort((a, b) => a.localeCompare(b, 'zh')) : [...cur];
+  showMenu(anchor, [
+    { label: '新建分组…', icon: 'plus', onClick: async () => {
+      const n = (await promptDialog('新建字体分组', '', '例如：标题、字幕、手写'))?.trim();
+      if (n) setFontGroup(ids, n);
+    } },
+    ...(sel.some((a) => a.fontGroup) ? [{ label: '恢复自动分组', icon: 'restore', onClick: () => setFontGroup(ids, null) }] : []),
+    '-',
+    ...names.map((n) => ({ label: n, icon: 'folder', checked: cur.size === 1 && cur.has(n), onClick: () => setFontGroup(ids, n) })),
+  ]);
+}
+function fontGroupMore(anchor, name) {
+  const items = S.items.filter((a) => groupName(a) === name);
+  const ids = items.map((a) => a.id);
+  showMenu(anchor, [
+    { label: '重命名分组…', icon: 'edit', onClick: async () => {
+      const n = (await promptDialog('重命名分组', name))?.trim();
+      if (n && n !== name) setFontGroup(ids, n);
+    } },
+    ...(items.some((a) => a.fontGroup) ? [{ label: '恢复自动分组', icon: 'restore', onClick: () => setFontGroup(ids, null) }] : []),
+  ]);
 }
 
 /* 安装：由客户端装给当前用户，剪辑软件即可选用 */
@@ -815,7 +850,7 @@ function bgmGroups() {
   return all.filter((x) => x.items.length || (x.id !== 'none' && !S.q));
 }
 /** 页面上从上到下的顺序：连续播放、Shift 选择、方向键都按它来 */
-const inOrder = (openOnly) => (S.view.type === 'font' ? fontGroups().filter((g) => !openOnly || S.q || g.items.length < 2 || !isShut(g.key)).flatMap((g) => g.items) : bgmGrouped() ? bgmGroups().filter((g) => !openOnly || S.q || !isShut(g.key)).flatMap((g) => g.items) : S.items);
+const inOrder = (openOnly) => (S.view.type === 'font' ? fontGroups().filter((g) => !openOnly || S.q || (g.items.length < 2 && !g.items[0].fontGroup) || !isShut(g.key)).flatMap((g) => g.items) : bgmGrouped() ? bgmGroups().filter((g) => !openOnly || S.q || !isShut(g.key)).flatMap((g) => g.items) : S.items);
 const isPlaying = (id) => S.playingId === id && S.audio && !S.audio.paused;
 
 function bgmRow(a) {
@@ -1285,7 +1320,8 @@ export function renderInspector() {
       <div class="insp-row"><span class="stars">${[1, 2, 3, 4, 5].map((n) => `<button class="${n <= a.rating ? 'on' : ''}" data-star="${n}">${icon('star')}</button>`).join('')}</span>
         <span class="muted" style="font-size: var(--t-xs);margin-left:auto">${timeAgo(a.createdAt)}添加</span></div>
 
-      ${a.kind === 'font' ? '' : a.section === 'bgm' ? `<div class="insp-sec"><h4>BGM 分类</h4>
+      ${a.kind === 'font' ? `<div class="insp-sec"><h4>分组</h4>
+        <button class="btn block" style="justify-content:flex-start" data-i="fgroup">${icon('folder')}${esc(groupName(a))}<span style="margin-left:auto" class="muted">${a.fontGroup ? '' : '自动 '}${icon('right', 'sm')}</span></button></div>` : a.section === 'bgm' ? `<div class="insp-sec"><h4>BGM 分类</h4>
         <button class="btn block" style="justify-content:flex-start" data-i="bgm">${icon(bgmById(a.bgmId) ? 'folder' : 'inbox')}${esc(bgmById(a.bgmId)?.name || '未分类')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>` : `
       <div class="insp-sec"><h4>角色</h4><div class="chips">
         ${chars.map((c) => `<span class="chip">${avatarHtml(c, 16)}${esc(c.name)}<button class="x" data-rmchar="${c.id}">${icon('x', 'sm')}</button></span>`).join('')}
@@ -1371,6 +1407,7 @@ function bindInspector(el, a) {
     }),
   );
   on('[data-i=bgm]', 'click', (e) => bgmMenu(e.currentTarget, a.bgmId, (id) => batch('bgm', id, [a.id])));
+  on('[data-i=fgroup]', 'click', (e) => fontGroupMenu(e.currentTarget, [a.id]));
   on('[data-i=font-in]', 'click', () => installFonts([a]));
   on('[data-i=font-out]', 'click', () => removeFont(a));
   on('[data-i=skin]', 'click', (e) =>
@@ -1556,7 +1593,7 @@ function renderBatch() {
     ${trash
       ? `<button class="btn ghost sm" data-b="restore">${icon('restore', 'sm')}恢复</button><button class="btn ghost sm danger" data-b="delete">${icon('trash', 'sm')}永久删除</button>`
       : `<button class="btn ghost sm" data-b="fav">${icon('heart', 'sm')}收藏</button>
-         ${S.view.type === 'font' ? (canInstall ? `<button class="btn ghost sm" data-b="font">${icon('download', 'sm')}安装</button>` : '') : S.view.type === 'bgm' ? `<button class="btn ghost sm" data-b="bgm">${icon('folder', 'sm')}分类</button>` : `<button class="btn ghost sm" data-b="char">${icon('users', 'sm')}角色</button>
+         ${S.view.type === 'font' ? `<button class="btn ghost sm" data-b="fgroup">${icon('folder', 'sm')}分组</button>` + (canInstall ? `<button class="btn ghost sm" data-b="font">${icon('download', 'sm')}安装</button>` : '') : S.view.type === 'bgm' ? `<button class="btn ghost sm" data-b="bgm">${icon('folder', 'sm')}分类</button>` : `<button class="btn ghost sm" data-b="char">${icon('users', 'sm')}角色</button>
          <button class="btn ghost sm" data-b="cat">${icon('folder', 'sm')}分类</button>`}
          <button class="btn ghost sm" data-b="tag">${icon('tag', 'sm')}标签</button>
          <button class="btn ghost sm" data-b="move">${icon('swap', 'sm')}转存</button>
@@ -1566,6 +1603,7 @@ function renderBatch() {
   const b = (k, fn) => $(`[data-b=${k}]`, el)?.addEventListener('click', fn);
   b('clear', clearSel);
   b('bgm', (e) => bgmMenu(e.currentTarget, undefined, (id) => batch('bgm', id).then(() => toast(`已移到「${bgmById(id)?.name || '未分类'}」`))));
+  b('fgroup', (e) => fontGroupMenu(e.currentTarget, ids()));
   b('font', () => installFonts(S.items.filter((a) => S.sel.has(a.id))));
   b('restore', () => batch('restore').then(() => toast('已恢复')));
   b('delete', () => trashSelected());
@@ -1624,6 +1662,8 @@ function bindGlobal() {
     const t = e.target;
     const fold = t.closest('[data-fold]');
     if (fold) return setFold(fold.dataset.fold, !isShut(fold.dataset.fold)), syncFoldAll();
+    const fmore = t.closest('[data-font-more]');
+    if (fmore) return fontGroupMore(fmore, fmore.dataset.fontMore);
     const fin = t.closest('[data-font-in]');
     if (fin) {
       const ids = new Set(fin.dataset.fontIn.split(',').map(Number));
@@ -1758,6 +1798,14 @@ function bindGlobal() {
     if (!tgt || !raw) return;
     e.preventDefault();
     const ids = JSON.parse(raw);
+    if (tgt.dataset.drop?.startsWith('font:')) {
+      const name = decodeURIComponent(tgt.dataset.drop.slice(5));
+      const move = ids.filter((x) => itemById(x)?.kind === 'font' && groupName(itemById(x)) !== name);
+      if (!move.length) return;
+      // 拖到一款单独的字体上：两者合成一组
+      const solo = tgt.classList.contains('frow') ? [Number(tgt.dataset.id)] : [];
+      return setFontGroup([...solo, ...move], name);
+    }
     if (!/^(favorite|trash)/.test(tgt.dataset.drop || '') && ids.some((x) => itemById(x)?.kind === 'font')) return toast('字体只能放在字体库里', 'err');
     if (tgt.dataset.sec !== undefined && !tgt.dataset.drop) {
       const p = viewPreset(tgt.dataset.sec || undefined);

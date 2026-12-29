@@ -698,6 +698,7 @@ html.desktop .topbar :is(button, input, label, a, .search), html.desktop .insp-h
 /* Windows：给右上角的系统按钮（约 138px）留位置 */
 html.frameless.plat-win32 .topbar { padding-right: 150px; }
 html.frameless.plat-win32 .app:has(.inspector:not(.closed):not(.multi)) .topbar { padding-right: 18px; }
+@media (min-width: 1181px) { html.frameless.plat-win32 .app:has(.inspector.multi:not(.closed)) .topbar { padding-right: 18px; } }
 html.frameless.plat-win32 .insp-head { padding-right: 142px; }
 html.frameless.plat-win32 .xfer-pop { margin-top: 0; }
 /* macOS：给左上角红绿灯留位置 */
@@ -949,3 +950,4 @@ html.mica .topbar .search .input { background: var(--layer); }
   .card.frow .fthumb { height: 34px; }
   .card.frow .fa { display: none; }
 }
+.card.frow.drop-target { background: var(--tint); box-shadow: inset 0 0 0 1px var(--accent); }
