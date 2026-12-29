@@ -1,9 +1,9 @@
 import {
   icon, $, $$, esc, h, api, toast, modal, confirmDialog, fmtSize, uploadXHR, analyzeFile, fileUrl, thumbUrl, CATEGORY_ICONS, SWATCHES, CHAR_SECTIONS, IP_SECTIONS,
-  coverUrl, removeCover, pickImageFile, KIND_META, onEnter,
+  coverUrl, removeCover, pickImageFile, KIND_META, onEnter, FONT_RE,
 } from './lib.js';
 import { leave, reduced, spring } from './motion.js';
-import { S, charById, ipById, skinById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView, setCoverFrom } from './app.js';
+import { S, charById, ipById, skinById, loadLibrary, loadItems, loadBaidu, refresh, setTheme, setView, setCoverFrom, fontUploaded } from './app.js';
 
 /* ================= 上传 ================= */
 const AUTO_CAT = { audio: ['语音', '音频', '配音'], image: [], video: ['视频'] };
@@ -46,6 +46,8 @@ const queueBgm = (f, bgmId) => enqueue(f, { storage: defaultStorage(), character
 
 /** 上传 BGM：保留原曲名，直接放进当前分类 */
 export async function uploadBgm(files, preset) {
+  files = splitFonts(files);
+  if (!files.length) return;
   try {
     const list = await newBgmOnly(files);
     if (!list.length) return;
@@ -81,6 +83,28 @@ export async function importBgmFolders(list, roots, preset) {
   } catch (e) {
     toast(e.message, 'err');
   }
+}
+
+/** 上传字体：不论从哪个页面拖进来，都放进字体库 */
+export async function uploadFonts(files) {
+  try {
+    const fonts = files.filter((f) => FONT_RE.test(f.name));
+    const have = new Set((await api('/assets?font=1&limit=1000')).items.map((a) => `${a.originalName || a.name}|${a.size}`));
+    const fresh = fonts.filter((f) => !have.has(`${f.name}|${f.size}`));
+    const notes = [files.length - fonts.length ? `${files.length - fonts.length} 个不是字体（支持 TTF、OTF、TTC）` : '', fonts.length - fresh.length ? `${fonts.length - fresh.length} 个已经有了` : ''].filter(Boolean);
+    if (notes.length) toast('已跳过：' + notes.join('，'), fresh.length ? 'info' : 'err', 4000);
+    if (!fresh.length) return;
+    for (const f of fresh) enqueue(f, { storage: defaultStorage(), characterIds: [], catVal: '', tags: [], section: 'font', autoName: false });
+    toast(`正在上传 ${fresh.length} 个字体到「字体库」`, 'info');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+/** 混在其他文件里的字体送去字体库，返回剩下的文件 */
+export function splitFonts(files) {
+  const fonts = files.filter((f) => FONT_RE.test(f.name));
+  if (fonts.length) uploadFonts(fonts);
+  return fonts.length ? files.filter((f) => !FONT_RE.test(f.name)) : files;
 }
 
 /** 批量导入：每个文件夹对应一个角色，list = [{ file, dir }] */
@@ -149,6 +173,7 @@ export function bulkImport(list, ipId) {
 
 /** 直接上传到某个文件夹 / 分区，不弹窗 */
 export function quickUpload(files, preset) {
+  files = splitFonts(files);
   if (!files.length) return;
   if (!preset) return openUpload(files);
   const storage = defaultStorage();
@@ -157,6 +182,7 @@ export function quickUpload(files, preset) {
 }
 
 export function openUpload(files, preset) {
+  files = splitFonts(files);
   if (!files.length) return;
   const settings = S.me.settings || {};
   let storage = defaultStorage();
@@ -280,7 +306,7 @@ async function runJob(job) {
   renderQueue();
   try {
     const { meta, thumb } = await analyzeFile(job.file);
-    if (thumb) job.thumbUrl = URL.createObjectURL(thumb);
+    if (thumb && !FONT_RE.test(job.file.name)) job.thumbUrl = URL.createObjectURL(thumb);
     const form = new FormData();
     form.append('meta', JSON.stringify({
       ...meta, storage: job.opts.storage, characterIds: job.opts.characterIds, categoryId: pickCategory(job.file, job.opts.catVal), tags: job.opts.tags,
@@ -290,12 +316,13 @@ async function runJob(job) {
     form.append('file', job.file, job.file.name);
     job.status = 'up';
     renderQueue();
-    await uploadXHR(form, (p) => {
+    const asset = await uploadXHR(form, (p) => {
       job.progress = p;
       if (p >= 1 && job.opts.storage === 'baidu') job.status = 'sync';
       updateJob(job);
     });
     job.status = 'done';
+    if (asset.kind === 'font') fontUploaded(asset);
   } catch (e) {
     job.status = 'err';
     job.error = e.message;
@@ -622,7 +649,7 @@ function renderGeneral(el) {
       <div class="seg">${[['local', '服务器'], ['baidu', '百度网盘']].map(([k, n]) => `<button data-ds="${k}" class="${(S.me.settings.defaultStorage || 'local') === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>
     <div class="setting-row"><div class="t"><b>上传时自动命名</b><small>上传到角色 / 精灵 / 作品文件夹时，自动命名为「角色名_分区_01」</small></div>
       <div class="seg">${[['on', '开启'], ['off', '关闭']].map(([k, n]) => `<button data-anm="${k}" class="${(S.me.settings.autoName !== false) === (k === 'on') ? 'on' : ''}">${n}</button>`).join('')}</div></div>
-    <div class="setting-row"><div class="t"><b>素材统计</b><small>图片 ${st.image} · 音频 ${st.audio} · 视频 ${st.video} · 其他 ${st.other}</small></div>
+    <div class="setting-row"><div class="t"><b>素材统计</b><small>图片 ${st.image} · 音频 ${st.audio} · 视频 ${st.video} · 字体 ${st.font} · 其他 ${st.other}</small></div>
       <span class="muted">${st.total} 项 · ${fmtSize(st.bytes)}</span></div>
     <div class="setting-row"><div class="t"><b>回收站</b><small>${st.trash} 个素材，清空后无法恢复</small></div>
       <button class="btn danger sm" data-empty ${st.trash ? '' : 'disabled'}>清空回收站</button></div>
@@ -868,7 +895,7 @@ export function baiduImport(startDir = '/') {
     e.target.innerHTML = `${icon('loader', 'sm spin')}导入中…`;
     try {
       const ch = $('[data-ch]', body).value;
-      const r = await api('/baidu/import', { method: 'POST', body: { items: [...picked.values()], characterIds: ch ? [Number(ch)] : [], categoryId: $('[data-ca]', body).value || null, ...(S.view.type === 'bgm' && !ch ? { section: 'bgm', bgmId: Number(S.view.id) || null } : {}) } });
+      const r = await api('/baidu/import', { method: 'POST', body: { items: [...picked.values()], characterIds: ch ? [Number(ch)] : [], categoryId: $('[data-ca]', body).value || null, ...(S.view.type === 'font' && !ch ? { section: 'font' } : S.view.type === 'bgm' && !ch ? { section: 'bgm', bgmId: Number(S.view.id) || null } : {}) } });
       m.close();
       toast(`导入 ${r.created} 项${r.skipped ? `，跳过 ${r.skipped} 项已存在` : ''}`);
       await loadLibrary();

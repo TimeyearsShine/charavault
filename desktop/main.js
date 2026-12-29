@@ -11,6 +11,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 const path = require('node:path');
 const fs = require('node:fs');
+const { spawn } = require('node:child_process');
 
 const isMac = process.platform === 'darwin';
 const os = require('node:os');
@@ -302,7 +303,118 @@ async function syncNow() {
   return syncState();
 }
 
+/* ---------------- 字体：安装到当前用户 ---------------- */
+// 只装给当前用户，不需要管理员权限，也不碰系统自带字体。装过哪些记在 fonts.json，移除时只动自己装的。
+const FONT_EXT = /\.(ttf|otf|ttc|otc)$/i;
+const fontDir = () => (isMac ? path.join(app.getPath('home'), 'Library', 'Fonts') : path.join(process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local'), 'Microsoft', 'Windows', 'Fonts'));
+const fontsFile = () => path.join(app.getPath('userData'), 'fonts.json');
+function readFonts() {
+  try {
+    return JSON.parse(fs.readFileSync(fontsFile(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+const writeFonts = (all) => fs.writeFileSync(fontsFile(), JSON.stringify(all, null, 2));
+const installedIds = () => Object.entries(readFonts()[hostKey()] || {}).filter(([, f]) => fs.existsSync(f.file)).map(([id]) => Number(id));
+
+// 登记到注册表并通知正在运行的软件。要处理的内容从标准输入以 JSON 传入，不拼进命令里。
+const FONT_PS = `
+$ErrorActionPreference = 'Stop'
+Add-Type -Namespace CV -Name Font -MemberDefinition '
+[DllImport("gdi32.dll", CharSet=CharSet.Unicode)] public static extern int AddFontResourceW(string f);
+[DllImport("gdi32.dll", CharSet=CharSet.Unicode)] public static extern bool RemoveFontResourceW(string f);
+[DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);'
+$job = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts')
+foreach ($f in $job.remove) { [void][CV.Font]::RemoveFontResourceW($f.file); $key.DeleteValue($f.reg, $false) }
+foreach ($f in $job.add) { $key.SetValue($f.reg, $f.file); if ([CV.Font]::AddFontResourceW($f.file) -eq 0) { $key.DeleteValue($f.reg, $false); Write-Output ('FAIL ' + $f.id) } }
+$key.Close()
+$r = [IntPtr]::Zero
+[void][CV.Font]::SendMessageTimeoutW([IntPtr]0xffff, 0x1D, [IntPtr]::Zero, [IntPtr]::Zero, 2, 300, [ref]$r)
+Write-Output 'DONE'`;
+function registerFonts(job) {
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  return new Promise((ok, no) => {
+    const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', FONT_PS], { windowsHide: true });
+    let out = '', err = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (err += d));
+    p.on('error', no);
+    p.on('close', () => (/DONE/.test(out) ? ok([...out.matchAll(/FAIL (\d+)/g)].map((m) => Number(m[1]))) : no(new Error(err.trim().split('\n')[0] || '系统没有接受字体'))));
+    // 全部转成 ASCII，避免系统代码页影响中文路径
+    p.stdin.end(JSON.stringify(job).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+  });
+}
+
+let fontQueue = Promise.resolve();
+const inTurn = (fn) => (fontQueue = fontQueue.then(fn, fn));
+
+async function installFonts(items) {
+  const failed = [], add = [];
+  const have = new Set(installedIds());
+  fs.mkdirSync(fontDir(), { recursive: true });
+  for (const it of items) {
+    if (have.has(Number(it.id))) continue;
+    try {
+      if (!FONT_EXT.test(it.name || '')) throw new Error('不是字体文件');
+      const src = await ensureLocal(it);
+      const buf = await fs.promises.readFile(src);
+      if (!['00010000', '4f54544f', '74727565', '74746366'].includes(buf.toString('hex', 0, 4))) throw new Error('不是有效的字体文件');
+      // 文件名带上编号，不会覆盖用户自己装的同名字体
+      const file = path.join(fontDir(), `CharaVault_${Number(it.id)}_${safeName(it.name)}`);
+      await fs.promises.writeFile(file, buf);
+      add.push({ id: Number(it.id), file, reg: `${String(it.full || it.name).replace(/[\\\u0000-\u001f]/g, ' ').slice(0, 120)} [CharaVault ${Number(it.id)}] (TrueType)` });
+    } catch (e) {
+      failed.push({ id: Number(it.id), error: e.message });
+    }
+  }
+  if (add.length) {
+    let bad;
+    try {
+      bad = await registerFonts({ add, remove: [] });
+    } catch (e) {
+      for (const f of add) fs.rmSync(f.file, { force: true });
+      throw e;
+    }
+    const all = readFonts();
+    const mine = (all[hostKey()] ||= {});
+    for (const f of add) {
+      if (bad.includes(f.id)) fs.rmSync(f.file, { force: true }), failed.push({ id: f.id, error: '系统没有接受这个字体' });
+      else mine[f.id] = { file: f.file, reg: f.reg };
+    }
+    writeFonts(all);
+  }
+  return { installed: installedIds(), failed };
+}
+
+async function removeFonts(ids) {
+  const all = readFonts();
+  const mine = all[hostKey()] || {};
+  const list = ids.map(Number).filter((id) => mine[id]).map((id) => ({ id, ...mine[id] }));
+  if (list.length) {
+    await registerFonts({ add: [], remove: list });
+    for (const f of list) {
+      delete mine[f.id];
+      try {
+        fs.rmSync(f.file, { force: true });
+      } catch {} // 正被别的软件占用时文件会留下，但已经不再登记为系统字体
+    }
+    writeFonts(all);
+  }
+  return { installed: installedIds(), failed: [] };
+}
+
 /* ---------------- IPC ---------------- */
+ipcMain.handle('cv:font-state', () => ({ installed: installedIds() }));
+ipcMain.handle('cv:font-install', (e, items) => {
+  if (!fromServer(e) || !Array.isArray(items)) throw new Error('无效的请求');
+  return inTurn(() => installFonts(items.slice(0, 1000)));
+});
+ipcMain.handle('cv:font-remove', (e, ids) => {
+  if (!fromServer(e) || !Array.isArray(ids)) throw new Error('无效的请求');
+  return inTurn(() => removeFonts(ids));
+});
 ipcMain.handle('cv:sync-state', () => syncState());
 ipcMain.handle('cv:sync-now', (e) => (fromServer(e) ? syncNow() : syncState()));
 ipcMain.handle('cv:sync-config', (e, cfg) => {

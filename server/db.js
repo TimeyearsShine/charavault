@@ -125,7 +125,7 @@ for (const t of ['characters', 'ips', 'skins']) addColumn(t, 'cover_v', 'INTEGER
 /** 角色文件夹的固定分区 / 作品 IP 下的公共分区 */
 export const CHAR_SECTIONS = { turnaround: '四视图', detail: '身体部位细节', expression: '表情差分', voice: '语音', standing: '角色立绘', weapon: '武器', prop: '道具', other: '其他' };
 export const IP_SECTIONS = { setting: '设定资料', other: '其他' };
-export const ALL_SECTIONS = { ...CHAR_SECTIONS, ...IP_SECTIONS, bgm: 'BGM' };
+export const ALL_SECTIONS = { ...CHAR_SECTIONS, ...IP_SECTIONS, bgm: 'BGM', font: '字体' };
 
 /* ---- BGM：独立于作品和角色，assets.section = 'bgm'，bgm_id 指向 BGM 分类（空 = 未分类） ---- */
 db.exec(`CREATE TABLE IF NOT EXISTS bgm_cats (
@@ -136,6 +136,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS bgm_cats (
   created_at INTEGER NOT NULL
 )`);
 addColumn('assets', 'bgm_id', 'INTEGER REFERENCES bgm_cats(id) ON DELETE SET NULL');
+
+/* ---- 字体库：assets.kind = section = 'font'，font_meta 为字体名称、字重等（JSON） ---- */
+addColumn('assets', 'font_meta', 'TEXT');
 
 export const now = () => Date.now();
 

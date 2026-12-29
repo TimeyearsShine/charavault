@@ -10,10 +10,12 @@ const EXT_KIND = {
   image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif', 'svg', 'heic', 'psd', 'tif', 'tiff'],
   audio: ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'wma'],
   video: ['mp4', 'webm', 'mov', 'mkv', 'avi'],
+  font: ['ttf', 'otf', 'ttc', 'otc'],
 };
 
 export function detectKind(mime = '', ext = '') {
   ext = ext.toLowerCase();
+  if (EXT_KIND.font.includes(ext)) return 'font';
   for (const k of ['image', 'audio', 'video']) if (mime.startsWith(k + '/') || EXT_KIND[k].includes(ext)) return k;
   return 'other';
 }
@@ -38,6 +40,7 @@ export function newRemotePath(user, id, name, { characterId, ipId, section, skin
     const cat = bgmId ? db.prepare('SELECT name FROM bgm_cats WHERE id = ?').get(bgmId) : null;
     return [baidu.remoteRoot(), safeName(user.username), 'BGM', safeName(cat?.name || '未分类'), `${id}_${safeName(name)}`].join('/');
   }
+  if (section === 'font') return [baidu.remoteRoot(), safeName(user.username), '字体', `${id}_${safeName(name)}`].join('/');
   const ch = characterId ? db.prepare('SELECT name, ip_id, kind FROM characters WHERE id = ?').get(characterId) : null;
   const ipRow = db.prepare('SELECT name FROM ips WHERE id = ?').get(ch?.ip_id || ipId || 0);
   const parts = [baidu.remoteRoot(), safeName(user.username), safeName(ipRow?.name || '未归属')];
@@ -71,6 +74,7 @@ export function serialize(r) {
     storage: r.storage, hasThumb: !!r.has_thumb, categoryId: r.category_id,
     note: r.note, rating: r.rating, favorite: !!r.favorite, status: r.status,
     section: r.section || null, ipId: r.ip_id || null, originalName: r.original_name || null, skinId: r.skin_id || null, bgmId: r.bgm_id || null,
+    ...(r.kind === 'font' ? { font: r.font_meta ? JSON.parse(r.font_meta) : null } : {}),
     createdAt: r.created_at, updatedAt: r.updated_at, deletedAt: r.deleted_at,
     characterIds: r.char_ids ? String(r.char_ids).split(',').map(Number) : [],
     tags: r.tag_names ? String(r.tag_names).split('\u001f') : [],
@@ -98,8 +102,11 @@ export function listAssets(userId, q) {
   if (q.bgm) add("a.section = 'bgm'");
   if (q.bgm === 'none') add('a.bgm_id IS NULL');
   else if (Number(q.bgm)) add('a.bgm_id = ?', Number(q.bgm));
+  // 字体只出现在字体库，以及收藏、标签、存储、回收站和搜索里
+  if (q.font) add("a.kind = 'font'");
+  else if (!q.trash && !q.favorite && !q.tag && !q.storage && !q.q) add("a.kind <> 'font'");
   // BGM 有自己的分类，不算「未分类」「未关联角色」
-  if (q.category === 'none' || q.character === 'none') add("a.section IS NOT 'bgm'");
+  if (q.category === 'none' || q.character === 'none') add("a.section IS NOT 'bgm' AND a.kind <> 'font'");
   if (q.category === 'none') add('a.category_id IS NULL');
   else if (q.category) add('a.category_id = ?', Number(q.category));
   if (q.character === 'none') add('NOT EXISTS (SELECT 1 FROM asset_characters ac WHERE ac.asset_id = a.id)');
@@ -113,9 +120,10 @@ export function listAssets(userId, q) {
     const like = `%${q.q.replace(/[%_!]/g, (m) => '!' + m)}%`;
     add(
       `(a.name LIKE ? ESCAPE '!' OR a.note LIKE ? ESCAPE '!'
+      OR (json_extract(a.font_meta, '$.family') || ' ' || json_extract(a.font_meta, '$.familyEn') || ' ' || json_extract(a.font_meta, '$.style')) LIKE ? ESCAPE '!'
       OR EXISTS (SELECT 1 FROM asset_tags at JOIN tags t ON t.id = at.tag_id WHERE at.asset_id = a.id AND t.name LIKE ? ESCAPE '!')
       OR EXISTS (SELECT 1 FROM asset_characters ac JOIN characters c ON c.id = ac.character_id WHERE ac.asset_id = a.id AND c.name LIKE ? ESCAPE '!'))`,
-      like, like, like, like,
+      like, like, like, like, like,
     );
   }
   const w = where.join(' AND ');

@@ -1,9 +1,9 @@
 import {
   icon, $, $$, esc, h, api, toast, showMenu, closeMenu, confirmDialog, promptDialog, debounce, seeded,
   fmtSize, fmtDur, fmtDate, timeAgo, thumbUrl, fileUrl, KIND_ICON, KIND_NAME, CHAR_SECTIONS, IP_SECTIONS, SECTION_NAME,
-  coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta, voiceInfo, onEnter,
+  coverUrl, uploadCover, removeCover, pickImageFile, cropSquare, KIND_META, kindMeta, voiceInfo, onEnter, fontSample,
 } from './lib.js';
-import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers, bulkImport, dropNotes, isUploading, uploadBgm, importBgmFolders } from './dialogs.js';
+import { openUpload, quickUpload, characterModal, ipModal, categoryModal, settingsModal, baiduImport, lightbox, toggleTransfers, renderTransfers, bulkImport, dropNotes, isUploading, uploadBgm, importBgmFolders, uploadFonts, splitFonts } from './dialogs.js';
 import { morph, updateList, transition, visible, reduced, spring, leave } from './motion.js';
 
 /* ================= 状态 ================= */
@@ -31,7 +31,7 @@ const loaded = new Set(); // 已加载过的缩略图，避免重绘闪烁
 /** 桌面客户端（Electron）提供的接口；在浏览器里为 undefined */
 const DESK = window.cvDesktop;
 /** 与当前网页配套的客户端版本；更旧的客户端会在侧栏提示更新 */
-const DESKTOP_VERSION = '1.5.0';
+const DESKTOP_VERSION = '1.9.0';
 const deskItem = (a) => ({ id: a.id, name: a.name, size: a.size, mime: a.mime });
 async function copySelected(ids = [...S.sel]) {
   if (!DESK || !ids.length) return;
@@ -142,6 +142,10 @@ async function boot() {
     const v = (await DESK.info().catch(() => null))?.version || '0';
     S.oldDesktop = v.localeCompare(DESKTOP_VERSION, undefined, { numeric: true }) < 0 ? v : null;
     renderSide();
+  }
+  if (canInstall) {
+    S.fontsOn = new Set((await DESK.fontState().catch(() => ({ installed: [] }))).installed);
+    renderGrid({ animate: false });
   }
   if (DESK?.syncState) {
     S.sync = await DESK.syncState();
@@ -254,6 +258,7 @@ function viewQuery() {
   if (v.type === 'character') q.character = v.id;
   if (v.type === 'ip') q.ip = v.id;
   if (v.type === 'bgm') (q.bgm = v.id || 'any'), (q.kind = '');
+  if (v.type === 'font') (q.font = 1), (q.kind = '');
   if (v.type === 'category') q.category = v.id;
   if (v.type === 'tag') q.tag = v.id;
   if (v.type === 'storage') q.storage = v.id;
@@ -270,7 +275,7 @@ export async function loadItems({ append = false, keepSel = false, swap } = {}) 
   const seq = ++reqSeq;
   S.loading = true;
   const query = viewQuery();
-  const limit = isFolderView() || S.view.type === 'bgm' ? 1000 : append ? PAGE : Math.max(PAGE, keepSel ? S.items.length : 0);
+  const limit = isFolderView() || ['bgm', 'font'].includes(S.view.type) ? 1000 : append ? PAGE : Math.max(PAGE, keepSel ? S.items.length : 0);
   let r;
   try {
     r = await api('/assets?' + new URLSearchParams({ ...query, offset: append ? S.items.length : 0, limit }));
@@ -465,8 +470,9 @@ function renderSide() {
       <button class="icon-btn" data-act="new-menu" title="新建">${icon('plus')}</button></div>
     <div class="side-scroll">
       <div class="side-sec first">
-        ${navItem({ type: 'all', label: '全部素材', ico: 'grid', count: st.total })}
+        ${navItem({ type: 'all', label: '全部素材', ico: 'grid', count: st.total - st.font })}
         ${navItem({ type: 'favorite', label: '收藏', ico: 'heart', count: st.favorites, drop: 'favorite' })}
+        ${navItem({ type: 'font', label: '字体库', ico: 'type', count: st.font })}
         ${st.noCharacter || S.view.type === 'nochar' ? navItem({ type: 'nochar', label: '未关联角色', ico: 'users', count: st.noCharacter }) : ''}
         ${st.uncategorized || S.view.type === 'uncategorized' ? navItem({ type: 'uncategorized', label: '未分类', ico: 'inbox', count: st.uncategorized }) : ''}
         ${navItem({ type: 'trash', label: '回收站', ico: 'trash', count: st.trash, drop: 'trash' })}
@@ -509,7 +515,7 @@ function renderSide() {
 /* ================= 顶栏 / 工具栏 ================= */
 function viewTitle() {
   const v = S.view;
-  const map = { all: '全部素材', favorite: '收藏', nochar: '未关联角色', uncategorized: '未分类', trash: '回收站' };
+  const map = { all: '全部素材', font: '字体库', favorite: '收藏', nochar: '未关联角色', uncategorized: '未分类', trash: '回收站' };
   if (map[v.type]) return map[v.type];
   if (v.type === 'character') return charById(v.id)?.name || '角色';
   if (v.type === 'ip') return ipById(v.id)?.name || '作品';
@@ -545,6 +551,8 @@ function renderToolbar() {
   const el = $('#toolbar');
   el.innerHTML = `<div class="seg" data-kinds>${KINDS.map(([k, n, ic]) => `<button data-kind="${k}" class="${S.kind === k ? 'on' : ''}">${icon(ic, 'sm')}<span class="hide-m">${n}</span></button>`).join('')}</div>
     <div class="bgm-tools"><button class="btn ghost sm" data-act="new-bgm">${icon('plus', 'sm')}新建分类</button><button class="btn ghost sm" data-act="fold-all"></button></div>
+    <div class="font-tools"><input class="input" data-font-text maxlength="60" placeholder="输入文字看效果，比如视频标题" value="${esc(S.fontText)}">
+      ${canInstall ? `<button class="btn ghost sm" data-act="font-all"></button><label class="font-auto"><input type="checkbox" data-font-auto ${fontAuto() ? 'checked' : ''}>上传后自动安装</label>` : ''}</div>
     <div class="spacer"></div>
     <button class="btn ghost sm" data-act="sort">${icon('sort', 'sm')}${SORTS[S.sort]}</button>
     <input type="range" class="size-range" min="140" max="420" step="10" value="${S.size}" title="缩略图大小" data-size>`;
@@ -553,7 +561,15 @@ function renderToolbar() {
     localStorage.setItem('cv-size', S.size);
     renderGrid({ animate: false });
   };
+  $('[data-font-text]', el).oninput = debounce((e) => {
+    S.fontText = e.target.value.trim();
+    localStorage.setItem('cv-font-text', S.fontText);
+    renderGrid({ animate: false });
+    renderInspector();
+  }, 120);
+  $('[data-font-auto]', el)?.addEventListener('change', (e) => localStorage.setItem('cv-font-auto', e.target.checked ? 'on' : 'off'));
   syncFoldAll();
+  syncFontAll();
 }
 
 /* ================= 角色主页 ================= */
@@ -632,6 +648,7 @@ function cardHtml(a) {
     const u = thumbUrl(a);
     media = `<div class="media" style="aspect-ratio:${1 / cardHeightRatio(a)};${a.color ? `background:${a.color}` : ''}"><img src="${u}" loading="lazy" decoding="async" class="${loaded.has(u) ? 'loaded' : ''}" alt=""></div>`;
   } else if (a.kind === 'audio') media = `<div class="media">${audioTile(a)}</div>`;
+  else if (a.kind === 'font') media = `<div class="media"><div class="file-tile font-tile">${fontPreview(a)}</div></div>`;
   else media = `<div class="media"><div class="file-tile"><div style="text-align:center">${icon(KIND_ICON[a.kind], 'lg')}<div class="ext">${esc(a.ext || '?')}</div></div></div></div>`;
   const chars = a.characterIds.map(charById).filter(Boolean);
   const badges = [];
@@ -650,6 +667,141 @@ function cardHtml(a) {
 
 /* ---- BGM：歌单式列表 ---- */
 const BGM_IDEAS = ['日常', '战斗', '温情', '悲伤', '紧张', '欢快', '片头片尾'];
+/* ---- 字体库 ---- */
+S.fontText = localStorage.getItem('cv-font-text') || '';
+S.fontsOn = new Set(); // 已经由客户端装到这台电脑的字体
+const canInstall = !!DESK?.fontInstall;
+const fontAuto = () => localStorage.getItem('cv-font-auto') !== 'off';
+const fontName = (a) => a.font?.family || a.name.replace(/\.[^.]+$/, '');
+const fontFull = (a) => (a.font ? `${a.font.family}${a.font.style && a.font.style !== 'Regular' ? ' ' + a.font.style : ''}` : fontName(a));
+
+/* 预览：默认用上传时生成的图；输入了自定义文字才加载字体本身，只加载看得见的 */
+const faces = new Map(); // id → FontFace，最近用过的排在后面
+const MAX_FACES = 50;
+function fontPreview(a) {
+  if (!S.fontText && a.hasThumb) return `<span class="fthumb" style="--t:url(${thumbUrl(a)})"></span>`;
+  return `<span class="flive ${faces.has(a.id) ? 'ready' : ''}" data-font="${a.id}" style="font-family:'cv-f${a.id}',var(--font)">${esc(S.fontText || fontSample(a.font))}</span>`;
+}
+const faceQueue = [];
+let faceBusy = 0;
+function pumpFaces() {
+  while (faceBusy < 3 && faceQueue.length) {
+    const id = faceQueue.shift();
+    if (faces.has(id) || !$(`.flive[data-font="${id}"]`)) continue;
+    faceBusy++;
+    const f = new FontFace(`cv-f${id}`, `url(/api/assets/${id}/file)`);
+    f.load().then(() => {
+      document.fonts.add(f);
+      faces.set(id, f);
+      for (const [old, face] of faces) {
+        if (faces.size <= MAX_FACES) break;
+        if ($$(`.flive[data-font="${old}"]`).some((e) => e._seen)) continue;
+        document.fonts.delete(face);
+        faces.delete(old);
+        $$(`.flive[data-font="${old}"]`).forEach((e) => e.classList.remove('ready'));
+      }
+      $$(`.flive[data-font="${id}"]`).forEach((e) => e.classList.add('ready'));
+    }).catch(() => $$(`.flive[data-font="${id}"]`).forEach((e) => ((e.textContent = '无法预览'), e.classList.add('ready')))).finally(() => (faceBusy--, pumpFaces()));
+  }
+}
+const faceWatch = new IntersectionObserver((list) => {
+  for (const { target: t, isIntersecting } of list) {
+    t._seen = isIntersecting;
+    const id = Number(t.dataset.font);
+    const at = faceQueue.indexOf(id);
+    if (isIntersecting && !faces.has(id) && at < 0) faceQueue.push(id);
+    if (!isIntersecting && at >= 0) faceQueue.splice(at, 1);
+  }
+  pumpFaces();
+}, { rootMargin: '120px' });
+function watchFonts() {
+  faceWatch.disconnect();
+  $$('.flive').forEach((e) => faceWatch.observe(e));
+}
+
+/** 同一字体家族的不同字重收在一组 */
+function fontGroups() {
+  const by = new Map();
+  for (const a of S.items) {
+    const k = fontName(a);
+    by.has(k) ? by.get(k).push(a) : by.set(k, [a]);
+  }
+  return [...by].map(([name, items]) => ({ key: 'f:' + encodeURIComponent(name), name, items: items.sort((p, q) => (p.font?.weight || 0) - (q.font?.weight || 0) || Number(!!p.font?.italic) - Number(!!q.font?.italic) || p.id - q.id) }));
+}
+function installBtn(ids, label = '安装') {
+  if (!canInstall) return '';
+  if (ids.some((id) => S.fontsBusy?.has(id))) return `<span class="fstate">${icon('loader', 'sm spin')}安装中</span>`;
+  if (ids.every((id) => S.fontsOn.has(id))) return `<span class="fstate ok" title="剪辑软件里可以直接选到">${icon('check', 'sm')}已安装</span>`;
+  return `<button class="btn sm" data-font-in="${ids.join(',')}">${label}</button>`;
+}
+function fontRow(a, inGroup) {
+  const f = a.font;
+  return `<div class="card frow ${S.sel.has(a.id) ? 'sel' : ''}" data-id="${a.id}" draggable="true" title="${esc(a.name)}">
+    <div class="fn"><b>${esc(inGroup ? f?.style || a.name : fontName(a))}</b><small>${[inGroup ? '' : f?.style, f?.vf ? '可变字体' : '', f?.zh === false ? '无中文' : ''].filter(Boolean).map(esc).join(' · ')}</small></div>
+    <div class="fp">${fontPreview(a)}</div>
+    <button class="fav ${a.favorite ? 'on' : ''}" data-fav="${a.id}" title="收藏">${icon('heart', 'sm')}</button>
+    <div class="fa">${installBtn([a.id])}</div></div>`;
+}
+function fontHtml() {
+  if (!S.items.length) return S.q ? emptyHtml() : `<div class="sec-empty" data-act="upload">${icon('type')}<span>把字体文件或整个文件夹拖进来，或点击上传（TTF、OTF、TTC）</span></div>`;
+  const tip = canInstall ? '' : `<p class="font-tip">${DESK ? '更新客户端后，可以一键把字体装到这台电脑。' : '在桌面客户端里打开，可以一键把字体装到这台电脑，剪辑软件里就能直接选。'}<button data-act="get-desktop">${DESK ? '下载新版本' : '下载客户端'}</button></p>`;
+  return `${tip}<div class="blist">${fontGroups().map((g) => {
+    if (g.items.length < 2) return fontRow(g.items[0]);
+    const shut = !S.q && isShut(g.key);
+    return `<section class="bgrp fold-sec ${shut ? 'shut' : ''}" data-key="${g.key}">
+      <div class="bgrp-h"><button class="fold-btn" ${S.q ? 'disabled' : `data-fold="${g.key}"`} aria-expanded="${!shut}"><span class="caret">${S.q ? '' : icon('down', 'sm')}</span><b>${esc(g.name)}</b><span class="n">${g.items.length}</span></button>${installBtn(g.items.map((a) => a.id), '整组安装')}</div>
+      <div class="fold"><div>${g.items.map((a) => fontRow(a, true)).join('')}</div></div></section>`;
+  }).join('')}</div>`;
+}
+
+/* 安装：由客户端装给当前用户，剪辑软件即可选用 */
+function fontRepaint() {
+  if (S.view.type === 'font') renderGrid({ animate: false });
+  if (S.sel.size === 1) renderInspector();
+}
+function syncFontAll() {
+  const b = $('[data-act="font-all"]');
+  if (!b) return;
+  const n = S.view.type === 'font' ? S.items.filter((a) => !S.fontsOn.has(a.id)).length : 0;
+  b.classList.toggle('hidden', !n || !!S.fontsBusy?.size);
+  b.textContent = `全部安装（${n}）`;
+}
+async function installFonts(list) {
+  list = list.filter((a) => !S.fontsOn.has(a.id) && !S.fontsBusy?.has(a.id));
+  if (!canInstall || !list.length) return;
+  S.fontsBusy = new Set([...(S.fontsBusy || []), ...list.map((a) => a.id)]);
+  fontRepaint();
+  try {
+    const r = await DESK.fontInstall(list.map((a) => ({ id: a.id, name: a.name, size: a.size, full: a.font?.full })));
+    S.fontsOn = new Set(r.installed);
+    const done = list.filter((a) => S.fontsOn.has(a.id));
+    if (done.length) toast(`已安装${done.length > 1 ? ` ${done.length} 个字体` : `「${fontFull(done[0])}」`}。剪辑软件里没看到的话，重启一下剪辑软件`, 'ok', 5000);
+    const bad = r.failed.filter((x) => list.some((a) => a.id === x.id));
+    if (bad.length) toast(`${bad.length} 个字体没装上：${bad[0].error}`, 'err', 6000);
+  } catch (e) {
+    toast('安装失败：' + e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err', 6000);
+  }
+  for (const a of list) S.fontsBusy.delete(a.id);
+  fontRepaint();
+}
+async function removeFont(a) {
+  try {
+    S.fontsOn = new Set((await DESK.fontRemove([a.id])).installed);
+    toast(`已从这台电脑移除「${fontFull(a)}」，字体库里还在`);
+  } catch (e) {
+    toast('移除失败：' + e.message, 'err');
+  }
+  fontRepaint();
+}
+/** 在这台电脑上传的字体，传完顺手装好 */
+const fresh = [];
+const installFresh = debounce(() => installFonts(fresh.splice(0)), 900);
+export function fontUploaded(a) {
+  if (!canInstall || !fontAuto()) return;
+  fresh.push(a);
+  installFresh();
+}
+
 /** 「全部 BGM」按分类分组；搜索时只留有结果的组，并全部展开 */
 const bgmGrouped = () => S.view.type === 'bgm' && !S.view.id && S.lib.bgmCats.length > 0;
 function bgmGroups() {
@@ -663,7 +815,7 @@ function bgmGroups() {
   return all.filter((x) => x.items.length || (x.id !== 'none' && !S.q));
 }
 /** 页面上从上到下的顺序：连续播放、Shift 选择、方向键都按它来 */
-const inOrder = (openOnly) => (bgmGrouped() ? bgmGroups().filter((g) => !openOnly || S.q || !isShut(g.key)).flatMap((g) => g.items) : S.items);
+const inOrder = (openOnly) => (S.view.type === 'font' ? fontGroups().filter((g) => !openOnly || S.q || g.items.length < 2 || !isShut(g.key)).flatMap((g) => g.items) : bgmGrouped() ? bgmGroups().filter((g) => !openOnly || S.q || !isShut(g.key)).flatMap((g) => g.items) : S.items);
 const isPlaying = (id) => S.playingId === id && S.audio && !S.audio.paused;
 
 function bgmRow(a) {
@@ -808,9 +960,11 @@ export function renderGrid(opt = {}) {
   if (!el || S.itemsKey !== viewKey()) return;
   const html = gridHtml(el.clientWidth || 800);
   $('#more').textContent = isFolderView() || !S.items.length ? '' : S.items.length < S.total ? '加载更多…' : S.total > 30 ? `已显示全部 ${S.total} 项` : '';
-  if (opt.fresh) return (el.innerHTML = html), syncFoldAll();
+  if (opt.fresh) return (el.innerHTML = html), syncFoldAll(), syncFontAll(), watchFonts();
   updateList(el, html, $('#content'), { animate: opt.animate !== false, anchorSel: isFolderView() && !S.q ? '.folder-sec' : null });
   syncFoldAll();
+  syncFontAll();
+  watchFonts();
 }
 
 function gridHtml(width) {
@@ -842,6 +996,7 @@ function gridHtml(width) {
   }
 
   if (S.view.type === 'bgm') return bgmHtml();
+  if (S.view.type === 'font') return fontHtml();
   return S.items.length ? masonryHtml(S.items, width) : emptyHtml();
 }
 
@@ -880,6 +1035,7 @@ function openAsset(a) {
     lightbox(imgs, imgs.indexOf(a));
   } else if (a.kind === 'audio') togglePlay(a.id);
   else if (a.kind === 'video') lightbox([a], 0);
+  else if (a.kind === 'font') installFonts([a]);
   else window.open(fileUrl(a, true));
 }
 
@@ -1115,6 +1271,7 @@ export function renderInspector() {
   if (a.kind === 'image') preview = `<div class="preview" data-open>${a.hasThumb ? `<img src="${thumbUrl(a)}" alt="">` : `<img src="${fileUrl(a)}" alt="">`}</div>`;
   else if (a.kind === 'audio') preview = `<div class="preview audio">${audioTile(a, true)}</div>`;
   else if (a.kind === 'video') preview = `<div class="preview" style="cursor:default"><video src="${fileUrl(a)}" controls preload="metadata" ${a.hasThumb ? `poster="${thumbUrl(a)}"` : ''}></video></div>`;
+  else if (a.kind === 'font') preview = `<div class="font-big">${fontPreview(a)}</div>`;
   else preview = `<div class="preview" style="cursor:default"><div class="file-tile" style="aspect-ratio:auto;padding:30px"><div style="text-align:center">${icon('file', 'lg')}<div class="ext">${esc(a.ext)}</div></div></div></div>`;
   const chars = a.characterIds.map(charById).filter(Boolean);
   const cat = catById(a.categoryId);
@@ -1128,7 +1285,7 @@ export function renderInspector() {
       <div class="insp-row"><span class="stars">${[1, 2, 3, 4, 5].map((n) => `<button class="${n <= a.rating ? 'on' : ''}" data-star="${n}">${icon('star')}</button>`).join('')}</span>
         <span class="muted" style="font-size: var(--t-xs);margin-left:auto">${timeAgo(a.createdAt)}添加</span></div>
 
-      ${a.section === 'bgm' ? `<div class="insp-sec"><h4>BGM 分类</h4>
+      ${a.kind === 'font' ? '' : a.section === 'bgm' ? `<div class="insp-sec"><h4>BGM 分类</h4>
         <button class="btn block" style="justify-content:flex-start" data-i="bgm">${icon(bgmById(a.bgmId) ? 'folder' : 'inbox')}${esc(bgmById(a.bgmId)?.name || '未分类')}<span style="margin-left:auto" class="muted">${icon('right', 'sm')}</span></button></div>` : `
       <div class="insp-sec"><h4>角色</h4><div class="chips">
         ${chars.map((c) => `<span class="chip">${avatarHtml(c, 16)}${esc(c.name)}<button class="x" data-rmchar="${c.id}">${icon('x', 'sm')}</button></span>`).join('')}
@@ -1153,6 +1310,7 @@ export function renderInspector() {
       <div class="insp-sec"><h4>信息</h4><dl class="kv">
         <dt>类型</dt><dd>${KIND_NAME[a.kind]} · ${esc((a.ext || '').toUpperCase())}</dd>
         ${a.originalName ? `<dt>原文件名</dt><dd title="${esc(a.originalName)}">${esc(a.originalName)}</dd>` : ''}
+        ${a.font ? `<dt>字体</dt><dd>${esc(a.font.family)}</dd>${a.font.familyEn && a.font.familyEn !== a.font.family ? `<dt>英文名</dt><dd>${esc(a.font.familyEn)}</dd>` : ''}<dt>字重</dt><dd>${esc(a.font.style)}（${a.font.weight}）</dd><dt>中文</dt><dd>${a.font.zh ? '支持' : '不支持'}</dd>` : ''}
         <dt>大小</dt><dd>${fmtSize(a.size)}</dd>
         ${a.width ? `<dt>尺寸</dt><dd>${a.width} × ${a.height}</dd>` : ''}
         ${a.duration ? `<dt>时长</dt><dd>${fmtDur(a.duration)}</dd>` : ''}
@@ -1163,7 +1321,8 @@ export function renderInspector() {
       <div class="insp-sec actions-grid">
         ${trash
           ? `<button class="btn" data-i="restore">${icon('restore', 'sm')}恢复</button><button class="btn danger" data-i="delete">${icon('trash', 'sm')}永久删除</button>`
-          : `<a class="btn" href="${fileUrl(a, true)}" download>${icon('download', 'sm')}下载</a>
+          : `${a.kind === 'font' && canInstall ? (S.fontsOn.has(a.id) ? `<button class="btn wide" data-i="font-out">${icon('x', 'sm')}从这台电脑移除</button>` : `<button class="btn primary wide" data-i="font-in" ${S.fontsBusy?.has(a.id) ? 'disabled' : ''}>${icon('download', 'sm')}安装到这台电脑</button>`) : ''}
+             <a class="btn" href="${fileUrl(a, true)}" download>${icon('download', 'sm')}下载</a>
              <button class="btn" data-i="move">${icon('swap', 'sm')}${a.storage === 'baidu' ? '转存服务器' : '转存网盘'}</button>
              ${a.kind === 'image' && a.hasThumb ? `<button class="btn" data-i="cover">${icon('user', 'sm')}设为封面</button>` : ''}
              <button class="btn danger" data-i="delete">${icon('trash', 'sm')}删除</button>`}
@@ -1180,6 +1339,7 @@ export function renderInspector() {
   Object.assign(el, { _item: a.id, _html: html, _body: $('.insp-body', el) });
   el._body.scrollTop = top;
   bindInspector(el, a);
+  if (a.kind === 'font') watchFonts();
 }
 
 function bindInspector(el, a) {
@@ -1211,6 +1371,8 @@ function bindInspector(el, a) {
     }),
   );
   on('[data-i=bgm]', 'click', (e) => bgmMenu(e.currentTarget, a.bgmId, (id) => batch('bgm', id, [a.id])));
+  on('[data-i=font-in]', 'click', () => installFonts([a]));
+  on('[data-i=font-out]', 'click', () => removeFont(a));
   on('[data-i=skin]', 'click', (e) =>
     showMenu(e.currentTarget, skinOpts(a).map(([id, n]) => ({
       label: n, icon: id === 'base' ? 'user' : 'sparkle', checked: (a.skinId || 'base') === id,
@@ -1318,7 +1480,7 @@ function renderFolderInfo(el) {
     const all = S.items.length >= S.total;
     const n = (k) => S.items.filter((a) => a.kind === k).length;
     return put(`<div class="insp-head"><b>${esc(viewTitle())}</b></div><div class="insp-body"><div class="insp-sec" style="margin-top:0"><h4>基本信息</h4><dl class="kv">
-      <dt>文件数</dt><dd>${S.total}</dd>${all ? `<dt>占用空间</dt><dd>${fmtSize(S.items.reduce((s, a) => s + a.size, 0))}</dd>${['image', 'audio', 'video', 'other'].filter(n).map((k) => `<dt>${KIND_NAME[k]}</dt><dd>${n(k)}</dd>`).join('')}` : ''}</dl></div>
+      <dt>文件数</dt><dd>${S.total}</dd>${all ? `<dt>占用空间</dt><dd>${fmtSize(S.items.reduce((s, a) => s + a.size, 0))}</dd>${['image', 'audio', 'video', 'font', 'other'].filter(n).map((k) => `<dt>${KIND_NAME[k]}</dt><dd>${n(k)}</dd>`).join('')}` : ''}</dl></div>
       <p class="muted" style="font-size: var(--t-sm);margin:18px 0 0">选中一个素材可查看详情。</p></div>`);
   }
   const size = S.items.reduce((s, a) => s + a.size, 0);
@@ -1369,13 +1531,13 @@ function renderFolderInfo(el) {
 
 function renderMulti(el) {
   const sel = S.items.filter((a) => S.sel.has(a.id));
-  const imgs = sel.filter((a) => a.hasThumb).slice(0, 3);
+  const imgs = sel.filter((a) => a.hasThumb && a.kind !== 'font').slice(0, 3);
   const size = sel.reduce((s, a) => s + a.size, 0);
   el.dataset.for = el.dataset.mode = '';
   el.innerHTML = `<div class="insp-head"><b>已选择 ${sel.length} 项</b><button class="icon-btn" data-i="close">${icon('x')}</button></div>
     <div class="insp-body"><div class="multi-hero"><div class="stack">${imgs.map((a) => `<div style="background-image:url(${thumbUrl(a)})"></div>`).join('') || '<div></div><div></div><div></div>'}</div>
       <b>${sel.length} 个素材</b><div class="muted" style="font-size: var(--t-sm);margin-top:4px">共 ${fmtSize(size)}</div></div>
-      <p class="muted" style="font-size: var(--t-sm);text-align:center">使用底部操作栏批量修改，或把它们拖到左侧的角色 / 分类上</p></div>`;
+      <p class="muted" style="font-size: var(--t-sm);text-align:center">使用底部操作栏批量修改${S.view.type === 'font' ? '' : '，或把它们拖到左侧的角色 / 分类上'}</p></div>`;
   $('[data-i=close]', el).onclick = clearSel;
 }
 
@@ -1394,7 +1556,7 @@ function renderBatch() {
     ${trash
       ? `<button class="btn ghost sm" data-b="restore">${icon('restore', 'sm')}恢复</button><button class="btn ghost sm danger" data-b="delete">${icon('trash', 'sm')}永久删除</button>`
       : `<button class="btn ghost sm" data-b="fav">${icon('heart', 'sm')}收藏</button>
-         ${S.view.type === 'bgm' ? `<button class="btn ghost sm" data-b="bgm">${icon('folder', 'sm')}分类</button>` : `<button class="btn ghost sm" data-b="char">${icon('users', 'sm')}角色</button>
+         ${S.view.type === 'font' ? (canInstall ? `<button class="btn ghost sm" data-b="font">${icon('download', 'sm')}安装</button>` : '') : S.view.type === 'bgm' ? `<button class="btn ghost sm" data-b="bgm">${icon('folder', 'sm')}分类</button>` : `<button class="btn ghost sm" data-b="char">${icon('users', 'sm')}角色</button>
          <button class="btn ghost sm" data-b="cat">${icon('folder', 'sm')}分类</button>`}
          <button class="btn ghost sm" data-b="tag">${icon('tag', 'sm')}标签</button>
          <button class="btn ghost sm" data-b="move">${icon('swap', 'sm')}转存</button>
@@ -1404,6 +1566,7 @@ function renderBatch() {
   const b = (k, fn) => $(`[data-b=${k}]`, el)?.addEventListener('click', fn);
   b('clear', clearSel);
   b('bgm', (e) => bgmMenu(e.currentTarget, undefined, (id) => batch('bgm', id).then(() => toast(`已移到「${bgmById(id)?.name || '未分类'}」`))));
+  b('font', () => installFonts(S.items.filter((a) => S.sel.has(a.id))));
   b('restore', () => batch('restore').then(() => toast('已恢复')));
   b('delete', () => trashSelected());
   b('fav', () => {
@@ -1461,6 +1624,11 @@ function bindGlobal() {
     const t = e.target;
     const fold = t.closest('[data-fold]');
     if (fold) return setFold(fold.dataset.fold, !isShut(fold.dataset.fold)), syncFoldAll();
+    const fin = t.closest('[data-font-in]');
+    if (fin) {
+      const ids = new Set(fin.dataset.fontIn.split(',').map(Number));
+      return installFonts(S.items.filter((a) => ids.has(a.id)));
+    }
     const bup = t.closest('[data-bgm-up]');
     if (bup) return pickFiles((files) => uploadBgm(files, bgmPreset(bup.dataset.bgmUp)));
     const more = t.closest('[data-more]');
@@ -1590,6 +1758,7 @@ function bindGlobal() {
     if (!tgt || !raw) return;
     e.preventDefault();
     const ids = JSON.parse(raw);
+    if (!/^(favorite|trash)/.test(tgt.dataset.drop || '') && ids.some((x) => itemById(x)?.kind === 'font')) return toast('字体只能放在字体库里', 'err');
     if (tgt.dataset.sec !== undefined && !tgt.dataset.drop) {
       const p = viewPreset(tgt.dataset.sec || undefined);
       if (!p) return;
@@ -1653,6 +1822,10 @@ function bindGlobal() {
     if (entries.some((x) => x.isDirectory)) {
       readEntries(entries).then((list) => {
         if (!list.length) return toast('文件夹是空的', 'err');
+        if (S.view.type === 'font') return uploadFonts(list.map((x) => x.file));
+        const rest = new Set(splitFonts(list.map((x) => x.file)));
+        list = list.filter((x) => rest.has(x.file));
+        if (!list.length) return;
         if (S.view.type === 'bgm') return importBgmFolders(list, entries.map((x) => x.name), viewPreset());
         if (curChar()) return quickUpload(dropNotes(list.map((x) => x.file)), viewPreset(sec?.dataset.sec || undefined));
         bulkImport(list, S.view.type === 'ip' ? S.view.id : null);
@@ -1661,6 +1834,7 @@ function bindGlobal() {
     }
     const files = dropNotes([...e.dataTransfer.files]);
     if (!files.length) return;
+    if (S.view.type === 'font') return uploadFonts(files);
     if (S.view.type === 'bgm') return uploadBgm(files, sec ? bgmPreset(sec.dataset.drop.split(':')[1]) : viewPreset());
     // 图片直接拖到角色 / 作品的大封面上：裁剪后设为封面
     if (e.target.closest?.('.hero-cover') && files[0].type.startsWith('image/')) {
@@ -1857,7 +2031,8 @@ function pickFiles(cb, folder) {
 }
 
 const actions = {
-  upload: () => pickFiles((files) => (S.view.type === 'bgm' ? uploadBgm(files, viewPreset()) : openUpload(files, viewPreset()))),
+  'font-all': () => installFonts(inOrder()),
+  upload: () => pickFiles((files) => (S.view.type === 'font' ? uploadFonts(files) : S.view.type === 'bgm' ? uploadBgm(files, viewPreset()) : openUpload(files, viewPreset()))),
   'new-bgm': async () => {
     const id = await newBgmCat();
     if (id && S.view.type === 'bgm' && !S.view.id) return renderGrid();

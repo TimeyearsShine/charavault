@@ -151,19 +151,20 @@ api.get('/library', (req, res) => {
         SUM(CASE WHEN storage='baidu' THEN 1 ELSE 0 END) baidu,
         COALESCE(SUM(CASE WHEN storage='local' THEN size ELSE 0 END),0) localBytes,
         COALESCE(SUM(CASE WHEN storage='baidu' THEN size ELSE 0 END),0) baiduBytes,
-        SUM(CASE WHEN category_id IS NULL AND section IS NOT 'bgm' THEN 1 ELSE 0 END) uncategorized,
+        SUM(CASE WHEN category_id IS NULL AND section IS NOT 'bgm' AND kind <> 'font' THEN 1 ELSE 0 END) uncategorized,
         SUM(CASE WHEN section = 'bgm' THEN 1 ELSE 0 END) bgm,
         SUM(CASE WHEN section = 'bgm' AND bgm_id IS NULL THEN 1 ELSE 0 END) bgmNone,
         SUM(CASE WHEN kind='image' THEN 1 ELSE 0 END) image,
         SUM(CASE WHEN kind='audio' THEN 1 ELSE 0 END) audio,
         SUM(CASE WHEN kind='video' THEN 1 ELSE 0 END) video,
+        SUM(CASE WHEN kind='font' THEN 1 ELSE 0 END) font,
         SUM(CASE WHEN kind='other' THEN 1 ELSE 0 END) other
        FROM assets WHERE user_id = ? AND deleted_at IS NULL`,
     )
     .get(uid);
   stats.trash = db.prepare('SELECT COUNT(*) n FROM assets WHERE user_id = ? AND deleted_at IS NOT NULL').get(uid).n;
   stats.noCharacter = db
-    .prepare("SELECT COUNT(*) n FROM assets a WHERE user_id = ? AND deleted_at IS NULL AND section IS NOT 'bgm' AND NOT EXISTS (SELECT 1 FROM asset_characters ac WHERE ac.asset_id = a.id)")
+    .prepare("SELECT COUNT(*) n FROM assets a WHERE user_id = ? AND deleted_at IS NULL AND section IS NOT 'bgm' AND kind <> 'font' AND NOT EXISTS (SELECT 1 FROM asset_characters ac WHERE ac.asset_id = a.id)")
     .get(uid).n;
   for (const k in stats) stats[k] = Number(stats[k] || 0);
   const skins = db
@@ -492,7 +493,7 @@ api.patch('/assets/:id', (req, res) => {
       now(),
       id,
     );
-    if (b.section !== undefined) db.prepare('UPDATE assets SET section = ? WHERE id = ?').run(store.validSection(b.section), id);
+    if (b.section !== undefined && a.kind !== 'font') db.prepare('UPDATE assets SET section = ? WHERE id = ?').run(store.validSection(b.section), id);
     if (b.ipId !== undefined) db.prepare('UPDATE assets SET ip_id = ? WHERE id = ?').run(store.validIp(req.user.id, b.ipId), id);
     if (b.bgmId !== undefined && a.section === 'bgm') db.prepare('UPDATE assets SET bgm_id = ? WHERE id = ?').run(store.validBgm(req.user.id, b.bgmId), id);
     if (b.skinId !== undefined) db.prepare('UPDATE assets SET skin_id = ? WHERE id = ?').run(store.validSkin(req.user.id, b.skinId), id);
@@ -516,6 +517,8 @@ api.post(
     if (['trash', 'restore', 'favorite', 'category', 'addCharacter', 'removeCharacter', 'addTag', 'removeTag', 'rating', 'section', 'ip', 'place', 'bgm'].includes(action)) {
       tx(() => {
         for (const id of own) {
+          // 字体不能放进角色、作品或分类
+          if (['category', 'addCharacter', 'section', 'ip', 'place'].includes(action) && getRaw(uid, id).kind === 'font') continue;
           if (action === 'trash') db.prepare('UPDATE assets SET deleted_at = ? WHERE id = ?').run(now(), id);
           if (action === 'restore') db.prepare('UPDATE assets SET deleted_at = NULL WHERE id = ?').run(id);
           if (action === 'favorite') db.prepare('UPDATE assets SET favorite = ?, updated_at = ? WHERE id = ?').run(value ? 1 : 0, now(), id);
@@ -619,6 +622,7 @@ api.get('/sync/manifest', (req, res) => {
     const ch = chars.get(a.char_id);
     let dir;
     if (a.section === 'bgm') dir = ['BGM', clean(bgm.get(a.bgm_id) || '未分类')];
+    else if (a.section === 'font') dir = ['字体'];
     else if (ch) {
       const ip = clean(ips.get(ch.ip_id) || '未归属作品');
       if (ch.kind === 'scene') dir = [ip, '场景', clean(ch.name)];

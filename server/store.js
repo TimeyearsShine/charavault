@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, now, tx, ALL_SECTIONS } from './db.js';
 import * as baidu from './baidu.js';
+import { parseFont } from '../web/js/fontinfo.js';
 import {
   detectKind, extOf, thumbPath, localAbs, rmQuiet, newLocalRel, newRemotePath, moveFile, getAsset, getRaw,
 } from './assets.js';
@@ -84,6 +85,8 @@ export function validBgm(userId, id) {
   if (!id || id === 'none') return null;
   return db.prepare('SELECT id FROM bgm_cats WHERE id = ? AND user_id = ?').get(Number(id), userId)?.id ?? null;
 }
+/** 字体不属于任何角色 / 作品，统一放进字体库 */
+const asFont = (meta) => ({ ...meta, section: 'font', characterIds: [], ipId: null, skinId: null, bgmId: null, categoryId: null, autoName: false });
 const metaSkin = (userId, meta) => validSkin(userId, meta.skinId, Number(meta.characterIds?.[0]) || null);
 
 const placementSection = (meta, kind) => (meta.section === 'auto' || meta.section === undefined ? resolveSection(meta, kind) : validSection(meta.section));
@@ -148,6 +151,16 @@ export async function createFromUpload(user, file, thumbFile, meta) {
   const ext = extOf(original);
   const mime = file.mimetype || 'application/octet-stream';
   const kind = detectKind(mime, ext);
+  let font = null;
+  if (kind === 'font') {
+    font = parseFont(await fs.promises.readFile(file.path));
+    if (!font) {
+      await rmQuiet(file.path);
+      if (thumbFile) await rmQuiet(thumbFile.path);
+      throw new Error('这不是有效的字体文件');
+    }
+    meta = asFont(meta);
+  }
   const storage = meta.storage === 'baidu' ? 'baidu' : 'local';
   const t = now();
   // 命名与插入在同一个同步段内完成，保证序号不重复
@@ -160,6 +173,7 @@ export async function createFromUpload(user, file, thumbFile, meta) {
   );
   if (name !== original) db.prepare('UPDATE assets SET original_name = ? WHERE id = ?').run(original, id);
 
+  if (font) db.prepare('UPDATE assets SET font_meta = ? WHERE id = ?').run(JSON.stringify(font), id);
   setPlacement(user.id, id, meta, kind);
   try {
     if (thumbFile) await moveFile(thumbFile.path, thumbPath(id));
@@ -195,6 +209,8 @@ export async function createFromBaidu(user, item, meta) {
   const ext = extOf(item.name);
   const kind = detectKind('', ext);
   if (meta.section === 'bgm' && kind !== 'audio') return null;
+  if (meta.section === 'font' && kind !== 'font') return null;
+  if (kind === 'font') meta = asFont(meta);
   const dup = db.prepare('SELECT id FROM assets WHERE user_id = ? AND baidu_fsid = ? AND deleted_at IS NULL').get(user.id, String(item.fsid));
   if (dup) return null;
   const mime =
@@ -252,4 +268,14 @@ export async function purge(user, id) {
   await rmQuiet(thumbPath(id));
   db.prepare('DELETE FROM assets WHERE id = ?').run(id);
   db.prepare('UPDATE characters SET cover_asset_id = NULL WHERE cover_asset_id = ?').run(id);
+}
+
+/* 以前当作普通文件传上来的字体，移进字体库 */
+for (const a of db.prepare(`SELECT id, storage, storage_path FROM assets a WHERE kind = 'other' AND ext IN ('ttf', 'otf', 'ttc', 'otc') AND ip_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM asset_characters c WHERE c.asset_id = a.id)`).all()) {
+  let font = null;
+  try {
+    if (a.storage === 'local') font = parseFont(fs.readFileSync(localAbs(a.storage_path)));
+  } catch {}
+  if (font || a.storage === 'baidu') db.prepare("UPDATE assets SET kind = 'font', section = 'font', category_id = NULL, font_meta = ? WHERE id = ?").run(font && JSON.stringify(font), a.id);
 }

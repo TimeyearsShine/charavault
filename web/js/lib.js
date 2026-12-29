@@ -1,5 +1,6 @@
 // 图标、请求、工具函数
 import { leave } from './motion.js';
+import { parseFont } from './fontinfo.js';
 
 const P = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -58,6 +59,7 @@ const P = {
   layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
   turnaround: '<rect x="3" y="4" width="4" height="16" rx="1.5"/><rect x="10" y="4" width="4" height="16" rx="1.5"/><rect x="17" y="4" width="4" height="16" rx="1.5"/>',
+  type: '<path d="M4 7V5h16v2M12 5v14M9 19h6"/>',
   paw: '<circle cx="7" cy="9" r="1.8"/><circle cx="12" cy="6.5" r="1.8"/><circle cx="17" cy="9" r="1.8"/><path d="M12 12c-3 0-5.5 3.2-5.5 5.2 0 1.6 1.3 2.3 2.8 2.3 1.1 0 1.8-.6 2.7-.6s1.6.6 2.7.6c1.5 0 2.8-.7 2.8-2.3C17.5 15.2 15 12 12 12z"/>',
 };
 
@@ -92,8 +94,9 @@ export const SECTION_NAME = Object.fromEntries([...CHAR_SECTIONS, ...IP_SECTIONS
 
 export const icon = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${P[name] || P.file}</svg>`;
 export const CATEGORY_ICONS = ['folder', 'user', 'image', 'smile', 'mic', 'music', 'mountain', 'book', 'star', 'heart', 'video', 'tag', 'sparkle', 'users'];
-export const KIND_ICON = { image: 'image', audio: 'music', video: 'video', other: 'file' };
-export const KIND_NAME = { image: '图片', audio: '音频', video: '视频', other: '文件' };
+export const KIND_ICON = { image: 'image', audio: 'music', video: 'video', font: 'type', other: 'file' };
+export const KIND_NAME = { image: '图片', audio: '音频', video: '视频', font: '字体', other: '文件' };
+export const FONT_RE = /\.(ttf|otf|ttc|otc)$/i;
 export const SWATCHES = ['#8b6cff', '#ff7ab6', '#ff6b6b', '#ff9f43', '#ffd166', '#3ddc97', '#2ec4b6', '#4cc9f0', '#4f7cff', '#a0a4b8'];
 
 /* ---------- DOM ---------- */
@@ -323,6 +326,7 @@ export async function analyzeFile(file) {
   let thumb = null;
   const type = file.type || '';
   try {
+    if (FONT_RE.test(file.name)) return { meta, thumb: await drawFont(await file.arrayBuffer()) };
     if (type.startsWith('image/') && !/heic|heif|tiff|psd/.test(type)) {
       const url = URL.createObjectURL(file);
       const img = await new Promise((res, rej) => {
@@ -360,6 +364,32 @@ export async function analyzeFile(file) {
     }
   } catch {}
   return { meta, thumb };
+}
+
+/** 用字体本身写一行字，存成透明底的预览图；列表里不用下载整个字体就能看到效果 */
+export const fontSample = (f) => (f?.zh === false ? 'Hello World Aa 123' : '永远相信美好的事情 Aa 123');
+async function drawFont(buf) {
+  const info = parseFont(buf);
+  if (!info) return null;
+  const face = new FontFace('cv-thumb', buf);
+  await face.load();
+  document.fonts.add(face);
+  try {
+    const text = fontSample(info);
+    const c = document.createElement('canvas');
+    let ctx = c.getContext('2d');
+    ctx.font = '64px "cv-thumb"';
+    const m = ctx.measureText(text);
+    const pad = 8;
+    c.width = Math.min(1600, Math.ceil(m.actualBoundingBoxLeft + m.actualBoundingBoxRight) + pad * 2);
+    c.height = 104;
+    ctx = c.getContext('2d');
+    ctx.font = '64px "cv-thumb"';
+    ctx.fillText(text, m.actualBoundingBoxLeft + pad, (104 + m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+    return await new Promise((res) => c.toBlob(res, 'image/webp', 0.9));
+  } finally {
+    document.fonts.delete(face);
+  }
 }
 
 async function drawThumb(src, w, hgt) {

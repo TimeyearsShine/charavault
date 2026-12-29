@@ -17,6 +17,10 @@ contextBridge.exposeInMainWorld('cvDesktop', {
   info: () => ipcRenderer.invoke('cv:info'),
   changeServer: () => ipcRenderer.send('cv:change-server'),
   onToast: (cb) => ipcRenderer.on('cv:toast', (_e, msg) => cb(msg)),
+  // 字体：安装到这台电脑 / 移除。items: [{ id, name, size, full }]，返回 { installed: [id], failed: [{ id, error }] }
+  fontState: () => ipcRenderer.invoke('cv:font-state'),
+  fontInstall: (items) => ipcRenderer.invoke('cv:font-install', items),
+  fontRemove: (ids) => ipcRenderer.invoke('cv:font-remove', ids),
   // 本地素材库
   syncState: () => ipcRenderer.invoke('cv:sync-state'),
   syncNow: () => ipcRenderer.invoke('cv:sync-now'),
